@@ -3549,6 +3549,14 @@ function collegamentiSeme(rowHash: string, ref: string, u: Testi) {
   // x-scheme-handler nel .desktop) e che PublicShareLinkHandler installa come
   // un link /s/. Il browser chiede «Aprire Fluera?»; se l'app non c'è non
   // succede niente, e la nota accanto lo dice.
+  //
+  // 📱 Da iPhone e iPad (15/11/2026) LO STESSO schema: Fluera diventa un
+  // browser predefinito, e Apple vieta le Universal Links a un browser
+  // (entitlement `com.apple.developer.web-browser`), quindi
+  // `applinks:share.fluera.dev` non c'è più e l'https di questa pagina non
+  // apre l'app. Il pulsante apre `fluera://s/…`; se dopo 1,6 s la pagina è
+  // ancora davanti (l'app non c'è: Safari dice che l'indirizzo non è valido)
+  // si va all'App Store — il passaggio in più accettato da Lorenco.
   const desktopUrl = `fluera://s/${rowHash}${refQ}`;
   const script = `<script>
     (function () {
@@ -3557,8 +3565,18 @@ function collegamentiSeme(rowHash: string, ref: string, u: Testi) {
       var a = document.getElementById("apri");
       if (!a) return;
       var ios = /iphone|ipad|ipod/i.test(ua), android = /android/i.test(ua);
-      var h = ios ? c.ios : android ? c.android : c.desktop;
+      var h = ios ? c.desktop : android ? c.android : c.desktop;
       if (h) { a.setAttribute("href", h); a.textContent = c.apri; }
+      if (ios && c.ios && a.addEventListener) {
+        a.addEventListener("click", function () {
+          var store = setTimeout(function () {
+            if (!document.hidden) location.href = c.ios;
+          }, 1600);
+          document.addEventListener("visibilitychange", function () {
+            if (document.hidden) clearTimeout(store);
+          });
+        });
+      }
       if (!ios && !android) {
         var n = document.getElementById("apri-nota");
         if (n) n.hidden = false;
