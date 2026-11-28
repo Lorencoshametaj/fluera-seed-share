@@ -1166,6 +1166,10 @@ const TESTI_IT = {
     manca: ["Manca un passaggio", "Prima attiva «Assistente AI collegato»"],
     mancaPerche: "Il collegamento legge il tuo estratto di studio, e quell'estratto viene pubblicato solo con il tuo consenso.",
     mancaPassi: ["Apri Fluera → Impostazioni → Privacy → ", "Assistente AI collegato", ", poi riprova da qui."],
+    // 361: il consenso c'è, la linea IA no (mai avuta, o scaduta).
+    mancaIa: ["Serve Fluera Mentore", "Collegare il tuo assistente fa parte di Mentore"],
+    mancaIaPerche: "Collegare il tuo assistente fa parte dell'IA di Fluera, cioè di Fluera Mentore, e su questo account Mentore non è attivo.",
+    mancaIaPassi: "Attiva Mentore dall'app Fluera, poi riprova da qui.",
   },
   categorie: {
     study: "Studio",
@@ -1356,6 +1360,9 @@ const TESTI_EN: Testi = {
     manca: ["One step missing", "First turn on “Connected AI assistant”"],
     mancaPerche: "The connection reads your study digest, and that digest is published only with your consent.",
     mancaPassi: ["Open Fluera → Settings → Privacy → ", "Connected AI assistant", ", then try again from here."],
+    mancaIa: ["Fluera Mentor needed", "Connecting your assistant is part of Mentor"],
+    mancaIaPerche: "Connecting your assistant is part of Fluera's AI, Fluera Mentor, and Mentor isn't active on this account.",
+    mancaIaPassi: "Turn on Mentor in the Fluera app, then try again from here.",
   },
   categorie: {
     study: "Study",
@@ -5127,20 +5134,21 @@ async function mcpResolveToken(token: string): Promise<string | null> {
   return userId;
 }
 
-// Consenso per i token OAuth: il JWT non passa dalla RPC che lo verifica, ma
-// il permesso deve restare vivo. Cache POSITIVA breve, come per i token: una
-// revoca morde entro il TTL, e un rifiuto non si scalda mai in cache.
-const _mcpOauthConsent = new Map<string, number>();
-async function mcpOauthConsentOk(userId: string): Promise<boolean> {
+// Diritto per i token OAuth (361: consenso E linea IA, `mcp_ha_diritto`): il
+// JWT non passa dalla RPC che risolve la chiave personale, ma il permesso deve
+// restare vivo. Cache POSITIVA breve, come per le chiavi: una revoca o una
+// disdetta mordono entro il TTL, e un rifiuto non si scalda mai in cache.
+const _mcpOauthDiritto = new Map<string, number>();
+async function mcpOauthDirittoOk(userId: string): Promise<boolean> {
   const now = Date.now();
-  const hit = _mcpOauthConsent.get(userId);
+  const hit = _mcpOauthDiritto.get(userId);
   if (hit && now - hit < MCP_TOKEN_TTL_MS) return true;
-  const ok = await oauthUserHasDigestConsent(userId);
+  const ok = await mcpHaDiritto(userId);
   if (ok) {
-    _mcpOauthConsent.set(userId, now);
-    if (_mcpOauthConsent.size > 5000) {
-      for (const [k, v] of _mcpOauthConsent) {
-        if (now - v >= MCP_TOKEN_TTL_MS) _mcpOauthConsent.delete(k);
+    _mcpOauthDiritto.set(userId, now);
+    if (_mcpOauthDiritto.size > 5000) {
+      for (const [k, v] of _mcpOauthDiritto) {
+        if (now - v >= MCP_TOKEN_TTL_MS) _mcpOauthDiritto.delete(k);
       }
     }
   }
@@ -5759,8 +5767,11 @@ async function handleMcp(req: Request): Promise<Response> {
   if (token.startsWith("fmcp_")) {
     userId = await mcpResolveToken(token);
     if (!userId) {
+      // `mcp_resolve_token` non dice quale delle condizioni manca: le
+      // elenca tutte (361: anche la linea IA).
       motivo = "chiave personale non valida o revocata, oppure il consenso " +
-        "«Assistente AI collegato» e spento in Fluera";
+        "«Assistente AI collegato» e spento in Fluera, oppure Fluera Mentore " +
+        "non e attivo su questo account";
     }
   } else if (token.length > 0) {
     const claims = await jwtVerify(token);
@@ -5768,10 +5779,14 @@ async function handleMcp(req: Request): Promise<Response> {
       motivo = "token non valido, scaduto, o emesso per un altro server";
     } else {
       const sub = String(claims.sub);
-      // Il consenso vale anche qui: il JWT prova CHI sei, non che il permesso
-      // sia ancora vivo. Stessa regola della chiave personale, stessa cache.
-      if (await mcpOauthConsentOk(sub)) {
+      // Il diritto vale anche qui: il JWT prova CHI sei, non che il permesso
+      // sia ancora vivo. Stessa regola della chiave personale (361: consenso
+      // E linea IA), stessa cache.
+      if (await mcpOauthDirittoOk(sub)) {
         userId = sub;
+      } else if ((await mcpCosaManca(sub)) === "linea_ia") {
+        motivo = "collegare l'assistente fa parte di Fluera Mentore, che su " +
+          "questo account non e attivo: si attiva dall'app Fluera";
       } else {
         motivo = "il consenso «Assistente AI collegato» non e attivo su " +
           "questo account: accendilo in Fluera -> Impostazioni -> Privacy";
@@ -6208,7 +6223,7 @@ async function oauthAuthorize(req: Request, url: URL): Promise<Response> {
     u.searchParams.set("error_description", desc);
     u.searchParams.set("iss", OAUTH_ISSUER); // RFC 9207 anche sugli errori
     if (state) u.searchParams.set("state", state);
-    return Response.redirect(u.toString(), 302);
+    return versoIlClient(u);
   };
   if (method !== "S256") return back("invalid_request", "serve PKCE con S256");
   if (!/^[A-Za-z0-9._~-]{43,128}$/.test(challenge)) {
@@ -6330,6 +6345,23 @@ export async function oauthOpenState(signed: string, ora = Date.now()): Promise<
   }
   return r;
 }
+
+/// 🔴 L'UNICA strada per tornare al `redirect_uri` di un client (audit di
+/// sicurezza 2026-11-26, AI-01). Un 302 il cui Location non ha frammento
+/// EREDITA quello della richiesta (RFC 9110 §10.2.2). Chi apre un accesso
+/// Supabase in flusso implicito (`/auth/v1/authorize` SENZA `code_challenge`)
+/// con ritorno su /oauth/authorize o /oauth/callback — il jolly di
+/// `additional_redirect_urls` copre tutto `share.fluera.dev` — arriva qui con
+/// `#access_token=…&refresh_token=…` nell'URL. Il server non lo vede, ma il
+/// browser lo consegnerebbe al `redirect_uri`, che chiunque registra con
+/// /oauth/register: la sessione Supabase della vittima a un estraneo. Un
+/// frammento esplicito sostituisce quello ereditato. Prova:
+/// `oauth_identita_test.ts` I7.
+function versoIlClient(u: URL): Response {
+  u.hash = "_";
+  return Response.redirect(u.toString(), 302);
+}
+
 /// Firma valida ma tempo scaduto (o mai scritto): la richiesta è autentica,
 /// quindi si può rimandare al SUO client un «access_denied» invece di lasciare
 /// la persona su una pagina senza uscita. Il redirect_uri sta dentro la firma
@@ -6344,7 +6376,7 @@ async function oauthExpiredRedirect(signed: string, conUtente: boolean): Promise
   u.searchParams.set("error_description", "sessione scaduta: riprova il collegamento");
   u.searchParams.set("iss", OAUTH_ISSUER);
   if (d.state) u.searchParams.set("state", d.state);
-  return Response.redirect(u.toString(), 302);
+  return versoIlClient(u);
 }
 
 async function oauthLoadClient(
@@ -6464,7 +6496,7 @@ async function oauthCallback(req: Request, url: URL): Promise<Response> {
     u.searchParams.set("error", "access_denied");
     u.searchParams.set("iss", OAUTH_ISSUER);
     if (r.state) u.searchParams.set("state", r.state);
-    return Response.redirect(u.toString(), 302);
+    return versoIlClient(u);
   }
   const ident = await supabaseIdentityFromCode(code, signed);
   if (!ident) {
@@ -6509,15 +6541,25 @@ async function oauthApprove(req: Request): Promise<Response> {
 
   if (String(form.get("ok")) !== "1") {
     u.searchParams.set("error", "access_denied");
-    return Response.redirect(u.toString(), 302);
+    return versoIlClient(u);
   }
 
-  // 🛡️ Il consenso `studyDigest` è la condizione, non un dettaglio: senza,
-  // autorizzare un assistente a leggere un estratto che non esiste (e che il
-  // server rifiuterebbe comunque) sarebbe una porta che non porta da nessuna
-  // parte. Meglio dirlo qui.
-  if (!await oauthUserHasDigestConsent(uid)) {
+  // 🛡️ Il diritto (361: consenso `studyDigest` E linea IA attiva) è la
+  // condizione, non un dettaglio: senza, autorizzare un assistente a leggere
+  // un estratto che il server rifiuterebbe comunque sarebbe una porta che non
+  // porta da nessuna parte. Meglio dirlo qui, col motivo giusto.
+  if (!await mcpHaDiritto(uid)) {
     const t = tx.oauth;
+    if ((await mcpCosaManca(uid)) === "linea_ia") {
+      return htmlOauth(200, oauthShell(
+        tx,
+        t.mancaIa[0],
+        `<span class="cerchio">${ic("auto_awesome")}</span>
+    <h1>${esc(t.mancaIa[1])}</h1>
+    <p>${esc(t.mancaIaPerche)}</p>
+    <p>${esc(t.mancaIaPassi)}</p>`,
+      ));
+    }
     return htmlOauth(200, oauthShell(
       tx,
       t.manca[0],
@@ -6547,15 +6589,48 @@ async function oauthApprove(req: Request): Promise<Response> {
     return htmlOauth(503, statusPage(tx, tx.oauth.ora[0], tx.oauth.ora[1]));
   }
   u.searchParams.set("code", code);
-  return Response.redirect(u.toString(), 302);
+  return versoIlClient(u);
 }
 
-async function oauthUserHasDigestConsent(uid: string): Promise<boolean> {
-  const r = await pgFetch(
-    `user_consent_state?user_id=eq.${encodeURIComponent(uid)}&category=eq.studyDigest&granted=is.true&select=user_id&limit=1`,
-  );
+// 🔑 Il diritto di collegare un assistente si decide in SQL, in UN posto
+// (migrazione 361, `mcp_ha_diritto`): il consenso `studyDigest` E la linea IA
+// attiva. La chiave personale ci arriva da `mcp_resolve_token`; i quattro
+// punti OAuth (approve, i due grant, /mcp con un token OAuth) lo chiedono qui.
+// Prima della 361 leggevano solo la tabella del consenso, e un account Free
+// collegava l'assistente senza pagare (audit di sicurezza del 25/11, AI-02).
+async function mcpHaDiritto(uid: string): Promise<boolean> {
+  if (!UUID_RE.test(uid)) return false;
+  const r = await pgFetch("rpc/mcp_ha_diritto", {
+    method: "POST",
+    body: JSON.stringify({ p_user: uid }),
+  });
   if (!r || !r.ok) return false; // fail-closed
-  return ((await r.json()) as unknown[]).length > 0;
+  return (await r.json().catch(() => null)) === true;
+}
+
+/// PERCHÉ manca il diritto, solo per scegliere le parole (`mcp_cosa_manca`,
+/// 361): 'linea_ia' se la linea IA è spenta, altrimenti 'consenso'. Non decide
+/// niente: si chiede solo dopo il «no» di `mcpHaDiritto`. Un guasto ripiega su
+/// 'consenso', il messaggio che questa pagina dava prima della 361.
+async function mcpCosaManca(uid: string): Promise<"linea_ia" | "consenso"> {
+  const r = await pgFetch("rpc/mcp_cosa_manca", {
+    method: "POST",
+    body: JSON.stringify({ p_user: uid }),
+  });
+  if (!r || !r.ok) return "consenso";
+  return (await r.json().catch(() => null)) === "linea_ia" ? "linea_ia" : "consenso";
+}
+
+/// Il rifiuto di /oauth/token quando il diritto non c'è più: 403
+/// access_denied, col motivo che il client può riferire.
+async function oauthNegatoSenzaDiritto(uid: string): Promise<Response> {
+  return (await mcpCosaManca(uid)) === "linea_ia"
+    ? oauthError(
+      "access_denied",
+      "collegare l'assistente fa parte di Fluera Mentore, che su questo account non è attivo",
+      403,
+    )
+    : oauthError("access_denied", "il consenso allo studio è stato ritirato", 403);
 }
 
 // ── /oauth/token — codice → token, e refresh con rotazione ─────────────────
@@ -6665,8 +6740,8 @@ async function oauthGrantCode(form: FormData): Promise<Response> {
   if (((await consume.json()) as unknown[]).length !== 1) {
     return oauthError("invalid_grant", "codice già usato");
   }
-  if (!await oauthUserHasDigestConsent(row.user_id)) {
-    return oauthError("access_denied", "il consenso allo studio è stato ritirato", 403);
+  if (!await mcpHaDiritto(row.user_id)) {
+    return await oauthNegatoSenzaDiritto(row.user_id);
   }
   return await oauthIssue(row.user_id, row.client_id, row.resource, row.scope);
 }
@@ -6694,8 +6769,8 @@ async function oauthGrantRefresh(form: FormData): Promise<Response> {
     );
     return oauthError("invalid_grant", "refresh già usato: sessione chiusa per sicurezza");
   }
-  if (!await oauthUserHasDigestConsent(String(row.user_id))) {
-    return oauthError("access_denied", "il consenso allo studio è stato ritirato", 403);
+  if (!await mcpHaDiritto(String(row.user_id))) {
+    return await oauthNegatoSenzaDiritto(String(row.user_id));
   }
   const emesso = await oauthIssue(
     String(row.user_id), String(row.client_id), String(row.resource), String(row.scope),
