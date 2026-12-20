@@ -32,10 +32,39 @@
 // ============================================================================
 
 // Import STATICO: dev'essere risolto al build, non a runtime (vedi loadResvg).
+import { AsyncLocalStorage } from "node:async_hooks";
 import { initWasm, Resvg } from "https://esm.sh/@resvg/resvg-wasm@2.6.2";
 
 const BUCKET = "public-study-seeds";
-const SITE = "https://fluera.dev";
+// 🌍 One server, two names (queue 128 → 221, 14/12/2026). The brand moves to
+// Stilera: the same deployment answers on share.fluera.dev (forever: every
+// link and QR already printed) and on share.stilera.app. A page names the
+// host it was asked on; ANY other host (a stranger's Host header, a
+// look-alike, the Deno Deploy preview, the local stack) gets the
+// share.fluera.dev answer, so the server never writes back a name it does not
+// know. The name lives in the request's async context, never in a module
+// variable: two requests served at the same time keep their own.
+// Proved by due_host_test.ts.
+const SHARE_LEGACY = "https://share.fluera.dev";
+const SHARE_STILERA = "https://share.stilera.app";
+const _nomeDellaRichiesta = new AsyncLocalStorage<string>();
+/// The share origin of the request being served (share.fluera.dev outside one).
+const share = (): string => _nomeDellaRichiesta.getStore() ?? SHARE_LEGACY;
+/// The links only an INSTALLED app reads (the Android intent, the Smart App
+/// Banner argument): every shipped version of the app claims share.fluera.dev,
+/// and an app built before the Stilera switch does not know the new name.
+const SHARE_DELLE_APP = SHARE_LEGACY;
+// The marketing site and the mail domain move when their oracle is green
+// (tools/dominio_stilera/verifica_dominio_stilera.sh site|email): the same
+// switches as `kStileraSiteLive`/`kStileraEmailLive` in
+// fluera_engine/lib/src/config/public_domains.dart, flipped together by
+// tools/dominio_stilera/accendi.sh.
+const STILERA_SITE_LIVE = true;
+const STILERA_EMAIL_LIVE = false;
+const SITE = STILERA_SITE_LIVE ? "https://stilera.app" : "https://fluera.dev";
+const MAIL_DOMAIN = STILERA_EMAIL_LIVE ? "stilera.app" : "fluera.dev";
+const MAIL_LORENCO = `lorenco@${MAIL_DOMAIN}`;
+const MAIL_SUPPORT = `support@${MAIL_DOMAIN}`;
 /// Le icone del marchio, dalle pagine di fluera.dev (2026-09-27): prima share
 /// non ne dichiarava nessuna, e /favicon.ico rimandava alla home HTML — scheda
 /// del browser e risultati di Google con l'icona vuota.
@@ -45,6 +74,21 @@ const ICONE_SITO =
 const BUNDLE_ID = Deno.env.get("ANDROID_PACKAGE") ?? "com.fluera.fluera";
 const APPLE_TEAM_ID = Deno.env.get("APPLE_TEAM_ID") ?? "7T5647HRV6";
 const APPLE_APP_ID = Deno.env.get("APPLE_APP_ID") ?? ""; // numeric store id, when published
+/// The app's VISIBLE name, and the only place this file takes it from: titles,
+/// header mark, texts, structured data. It is the line `nomeDellAppConLaSbarra`
+/// of fluera_engine/lib/src/l10n/nome_dell_app.dart, copied because Deno Deploy
+/// only sees the mirror: `dart run tool/nome_dell_app.dart --scrivi` rewrites
+/// it, its gate and la_pagina_dei_piani_test.ts go red when the two drift.
+/// The bar is where the header mark passes from Sora to Playfair. Names that
+/// BIND things do not follow it: hosts, `fluera://`, the package id,
+/// `fluera-study`, `apri_in_fluera`, the author_code placeholder.
+const NOME_APP_CON_LA_SBARRA = "Stil|era";
+const [NOME_PRIMA, NOME_SECONDA = ""] = NOME_APP_CON_LA_SBARRA.split("|");
+const NOME_APP = NOME_PRIMA + NOME_SECONDA;
+/// The plans the computer's paywall can name in its QR (queue 230). A closed
+/// list: anything else is «no plan», never echoed.
+const PIANI = ["mentor", "anywhere", "both"] as const;
+type Piano = typeof PIANI[number];
 const ANDROID_SHA256 = Deno.env.get("ANDROID_SHA256") ??
   "EB:AD:BC:7F:CB:BA:F4:A6:B7:B5:62:8B:50:92:50:F8:28:B7:9D:A3:0B:76:92:BC:61:B7:81:FD:C6:4C:EE:C2";
 const SUPABASE_URL = Deno.env.get("SUPABASE_URL") ?? "";
@@ -98,6 +142,22 @@ export interface SeedRow {
 /// LEGGE e basta. Fino al 2026-09-24 ne esisteva una copia in TypeScript che
 /// non guardava superseded_by: con la testa di una catena revocata, pagina e
 /// sitemap dicevano due cose diverse. Campo assente = non indicizzabile.
+// ▶️📄 2026-12-13 (coda 186) — il QR del capitolo sul PDF stampato della
+// sbobina porta `/r/<tela>?lezione=<registrazione>&t=<secondi>`: l'app lo
+// legge da sé quando la fotocamera apre il link (App Link / Universal Link),
+// ma se il telefono apre QUESTA pagina il tasto «Ho già l'app» deve portare
+// lo stesso minuto, non la tela muta. Stesse regole di
+// `TextLink.lessonMinuteOf` nel motore: id `[A-Za-z0-9_.:-]{1,128}`, tempo
+// intero fra 0 e 24 h. Null = il rientro di sempre.
+export function appHrefDelMinuto(tela: string, p: URLSearchParams): string | null {
+  const lezione = p.get("lezione");
+  const t = p.get("t");
+  if (!lezione || !/^[A-Za-z0-9_.:-]{1,128}$/.test(lezione)) return null;
+  if (!t || !/^\d{1,5}$/.test(t) || Number(t) > 86400) return null;
+  const q = new URLSearchParams({ tela, lezione, t: String(Number(t)) });
+  return `fluera://lezione?${q.toString()}`;
+}
+
 export function indicizzabile(row: SeedRow): boolean {
   return row.web_indicizzabile === true;
 }
@@ -141,7 +201,7 @@ const relSeNonIndicizzabile = (x: { web_indicizzabile?: boolean | null }) =>
 /// come nell'app — mai il marchio, nemmeno con la chiocciola.
 /// null = la riga non dice di chi è (niente riga «autore» sulla scheda).
 export function autoreMostrato(r: { is_official?: boolean | null; author_code?: string | null }): string | null {
-  if (r.is_official === true) return "Fluera";
+  if (r.is_official === true) return NOME_APP;
   const codice = (r.author_code ?? "").trim().replace(/^@/, "");
   if (!codice || codice.toLowerCase() === "fluera") return null;
   return `@${[...codice].slice(0, 6).join("")}`;
@@ -166,9 +226,45 @@ const CRAWLER_ADDESTRAMENTO = [
 // aveva UN test (i cancelli del canarino vivevano solo nello spike throwaway
 // — audit «Atlas al setaccio»). In produzione il comportamento è identico:
 // l'entrypoint esegue il modulo come main.
-export const servi = async (req: Request): Promise<Response> => {
+//
+// 🔒 2026-12-10 (AI-03): `info` è il secondo argomento di Deno.serve. Il suo
+// remoteAddr (l'altro capo della connessione) si conserva qui per clientIp, che
+// lo usa quando X-Forwarded-For non dice niente. Dichiarata PRIMA di `servi`:
+// le richieste arrivano dopo la valutazione del modulo, ma non si scommette.
+const _connessione = new WeakMap<Request, string>();
+const serviNelNome = async (req: Request, info?: { remoteAddr?: Deno.Addr }): Promise<Response> => {
+  const remoto = info?.remoteAddr;
+  if (remoto && "hostname" in remoto) _connessione.set(req, remoto.hostname);
   const reqUrl = new URL(req.url);
   const path = reqUrl.pathname;
+
+  // ── 🔐 Under /oauth/ only the six OAuth routes (security audit 2026-12-09,
+  //    WEB-02) ──────────────────────────────────────────────────────────────
+  // Routes below match by path SUFFIX, so under /oauth/callback/… the whole
+  // site answered: /oauth/callback/s/{hash} was a seed page, any other tail
+  // the fallback redirect to fluera.dev. The old allow-list entry
+  // `share.fluera.dev/oauth/callback**` let GoTrue send an implicit-flow login
+  // there with `#access_token=…`, and a 302 without a fragment hands the
+  // request's own to its target (RFC 9110 §10.2.2). The allow-list in
+  // config.toml is now exact, but its `?` is a glob wildcard
+  // (`callbackXfluera_state=…` passes it): this 404 is what stops that tail.
+  // Only the local stack's function prefix is stripped, anchored — the
+  // greedy `rotta` below would turn /oauth/callback/seed-share/x into /x.
+  // Proof: rotte_oauth_e_intestazioni_test.ts.
+  const sottoOauth = path.replace(/^(?:\/functions\/v1)?\/seed-share(?=\/|$)/, "");
+  if (
+    /^\/oauth(?:\/|$)/i.test(sottoOauth) &&
+    !/^\/oauth\/(?:register|authorize|callback|approve|token|revoke)\/?$/.test(sottoOauth)
+  ) {
+    return new Response("Not found", {
+      status: 404,
+      headers: {
+        "Content-Type": "text/plain; charset=utf-8",
+        "Cache-Control": "no-store",
+        "X-Content-Type-Options": "nosniff",
+      },
+    });
+  }
 
   // ── Deep-link verification (App / Universal Links claim share.fluera.dev) ──
   if (path.endsWith("/.well-known/apple-app-site-association")) {
@@ -262,6 +358,9 @@ export const servi = async (req: Request): Promise<Response> => {
         // `/r/` è il rientro su una tela PERSONALE: stessa porta chiusa di
         // `/c/` — si apre a chi ha il link, mai ai motori.
         "Disallow: /r/",
+        // `/plans` è il ponte dal paywall del computer allo store del
+        // telefono (coda 230): una pagina di passaggio, non un contenuto.
+        "Disallow: /plans",
         // `/mcp` è un endpoint API autenticato: per un crawler è solo un 401.
         "Disallow: /mcp",
         // Le rotte OAuth sono un flusso, non pagine: `/connect` invece SÌ —
@@ -292,7 +391,7 @@ export const servi = async (req: Request): Promise<Response> => {
         // dice la documentazione di Google). È il default restrittivo: la
         // posizione definitiva andrà nei Termini, e la decide Lorenco.
         ...CRAWLER_ADDESTRAMENTO.flatMap((bot) => [`User-agent: ${bot}`, "Disallow: /", ""]),
-        "Sitemap: https://share.fluera.dev/sitemap.xml",
+        `Sitemap: ${share()}/sitemap.xml`,
         "",
       ].join("\n"),
       {
@@ -462,7 +561,7 @@ export const servi = async (req: Request): Promise<Response> => {
       const v = reqUrl.searchParams.get(k);
       if (v && /^[A-Za-z0-9_-]{1,128}$/.test(v)) invite.set(k, v);
     }
-    return htmlPerDispositivo(renderCollabPage(colm[1], store, platform, invite.toString(), u));
+    return htmlPersonal(renderCollabPage(colm[1], store, platform, invite.toString(), u));
   }
 
   // ── /r/{canvasId} → RIENTRO su una tela propria («Atlas risponde», §5) ─────
@@ -513,6 +612,53 @@ export const servi = async (req: Request): Promise<Response> => {
     return await handleMcp(req);
   }
 
+  // ── /plans → subscribe from the computer, in one gesture (queue 230) ───────
+  // On Windows/Linux/Web the app does not sell (billing only through the
+  // stores): its paywall shows a QR to `${share()}/plans?plan=…` that the
+  // student frames with the phone. An Android phone WITH the app never lands
+  // here (App Link on /plans in the manifest); this page is for whoever has no
+  // app yet, and for the iPhone (no Universal Link on /plans: Safari opens it).
+  // Two buttons, both through /plans/vai, which writes one anonymous log line
+  // and 302s: «Open <app>» (the custom scheme; on Android an intent that falls
+  // back to the store) and the right store. `plan` only from the closed list
+  // PIANI; nothing of the person in the page or in its links — the link opens
+  // nothing by itself, the purchase happens signed in inside the app.
+  // Exact paths after the local prefix is stripped: a suffix match would take
+  // /r/plans or /s/…/plans. Proof: la_pagina_dei_piani_test.ts.
+  if (rotta === "/plans" || rotta === "/plans/") {
+    const u = TESTI[uiRichiesta(req, reqUrl)];
+    const piattaforma = classify(req.headers.get("user-agent") ?? "");
+    const piano = pianoDi(reqUrl.searchParams.get("plan"));
+    misuraPiani({ evento: "plans_aperta", piano: piano ?? "nessuno", piattaforma });
+    return htmlPersonal(renderPiani(u, piano, storeDelDispositivo(u, piattaforma)));
+  }
+  if (rotta === "/plans/vai" || rotta === "/plans/vai/") {
+    const tasto = reqUrl.searchParams.get("to");
+    const grezzo = reqUrl.searchParams.get("plan");
+    const piano = pianoDi(grezzo);
+    // 302 only with values of the lists: a `to` outside {app, store}, or a
+    // `plan` present but outside PIANI, is a link this server never wrote.
+    if ((tasto !== "app" && tasto !== "store") || (grezzo !== null && piano === null)) {
+      return new Response("Not found", {
+        status: 404,
+        headers: { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-store" },
+      });
+    }
+    const u = TESTI[uiRichiesta(req, reqUrl)];
+    const piattaforma = classify(req.headers.get("user-agent") ?? "");
+    const store = storeDelDispositivo(u, piattaforma);
+    misuraPiani({ evento: "plans_tasto", tasto, piano: piano ?? "nessuno", piattaforma });
+    // 302 (not 301), no-store: the target is per device, and every tap counts.
+    return new Response(null, {
+      status: 302,
+      headers: {
+        Location: tasto === "app" ? appDeiPiani(piano, piattaforma, store) : store,
+        "Cache-Control": "no-store",
+        "Referrer-Policy": "no-referrer",
+      },
+    });
+  }
+
   const rem = path.match(/\/r\/([A-Za-z0-9_-]{4,64})\/?$/);
   if (rem) {
     const u = TESTI[uiRichiesta(req, reqUrl)];
@@ -535,8 +681,9 @@ export const servi = async (req: Request): Promise<Response> => {
         ? rawConcept
         : null;
     if (concept) q.set("concept", concept);
-    const appHref = `fluera://r/${rem[1]}${q.size ? `?${q.toString()}` : ""}`;
-    return htmlPerDispositivo(renderRientro(u, concept, store, appHref));
+    const appHref = appHrefDelMinuto(rem[1], reqUrl.searchParams) ??
+      `fluera://r/${rem[1]}${q.size ? `?${q.toString()}` : ""}`;
+    return htmlPersonal(renderRientro(u, concept, store, appHref));
   }
 
   // ── /get → «portami l'app», senza attribuzione ─────────────────────────────
@@ -645,7 +792,9 @@ export const servi = async (req: Request): Promise<Response> => {
 
   // ── /s/{hash} (tolerate any function-name prefix Supabase may prepend) ──
   const m = path.match(new RegExp(`/s/(${HASH_RE.source})/?$`));
-  if (!m) return Response.redirect(SITE, 302);
+  // 🔐 An explicit fragment: a Location without one inherits the request's
+  // (RFC 9110 §10.2.2) — an `#access_token` included (audit 2026-12-09, WEB-02).
+  if (!m) return Response.redirect(`${SITE}/#_`, 302);
   const hash = m[1];
 
   if (!SUPABASE_URL || !SUPABASE_ANON_KEY) {
@@ -717,6 +866,21 @@ export const servi = async (req: Request): Promise<Response> => {
     : [NESSUN_VICINO, null];
   return paginaSeme(renderPage(row, ref, vicini, scheda), indicizzabile(row));
 };
+
+/// The entry point: [serviNelNome] inside the request's own name.
+export const servi = (req: Request, info?: { remoteAddr?: Deno.Addr }): Promise<Response> =>
+  _nomeDellaRichiesta.run(nomeDi(req), () => serviNelNome(req, info));
+
+/// share.stilera.app when asked on exactly that host, else share.fluera.dev.
+function nomeDi(req: Request): string {
+  let host = "";
+  try {
+    host = new URL(req.url).host.toLowerCase();
+  } catch {
+    return SHARE_LEGACY;
+  }
+  return host === new URL(SHARE_STILERA).host ? SHARE_STILERA : SHARE_LEGACY;
+}
 
 if (import.meta.main) Deno.serve(servi);
 
@@ -790,7 +954,6 @@ async function fetchTemplate(hash: string): Promise<EsitoSeme> {
 // ricalcolano: un elenco esiste se e solo se list_web_hubs lo restituisce, e
 // va su Google se e solo se il database lo dice.
 const HASH_INTERO_RE = new RegExp(`^${HASH_RE.source}$`);
-const SHARE = "https://share.fluera.dev";
 const CORRELATI_MAX = 6;
 /// 60 = multiplo di 2, 3, 4, 5 e 6: con ogni numero di colonne l'ultima riga
 /// della griglia resta piena.
@@ -865,90 +1028,90 @@ export const MATERIE: Record<string, { it: string; intro: string; en: string; in
   math: {
     it: "Matematica",
     intro:
-      "La matematica si capisce con la penna in mano. Leggere un ragionamento già scritto dà l'impressione di averlo capito; rifarlo da soli, un passaggio alla volta, dice se è vero. Gli appunti di questa pagina servono a questo. Si aprono in Fluera su un canvas senza bordi, e accanto a ogni passaggio c'è spazio per riscriverlo con la tua calligrafia, per disegnare un grafico storto ma tuo, per segnare il punto in cui ti sei bloccato. Non sono schede da imparare a memoria: sono un punto di partenza da riempire. Quando torni a ripassare, prova prima a ricostruire il ragionamento a libro chiuso, poi confrontalo con quello che avevi scritto.",
+      `La matematica si capisce con la penna in mano. Leggere un ragionamento già scritto dà l'impressione di averlo capito; rifarlo da soli, un passaggio alla volta, dice se è vero. Gli appunti di questa pagina servono a questo. Si aprono in ${NOME_APP} su un canvas senza bordi, e accanto a ogni passaggio c'è spazio per riscriverlo con la tua calligrafia, per disegnare un grafico storto ma tuo, per segnare il punto in cui ti sei bloccato. Non sono schede da imparare a memoria: sono un punto di partenza da riempire. Quando torni a ripassare, prova prima a ricostruire il ragionamento a libro chiuso, poi confrontalo con quello che avevi scritto.`,
     en: "Mathematics",
     introEn:
-      "Mathematics makes sense with a pen in your hand. Reading an argument someone else wrote gives you the impression you understood it; redoing it yourself, one step at a time, tells you whether that's true. The notes on this page are for exactly that. They open in Fluera on a borderless canvas, and next to every step there's room to rewrite it in your own handwriting, to draw a graph that's crooked but yours, to mark the point where you got stuck. They aren't cards to memorise: they're a starting point to fill in. When you come back to review, first try to rebuild the argument with the book closed, then compare it with what you'd written.",
+      `Mathematics makes sense with a pen in your hand. Reading an argument someone else wrote gives you the impression you understood it; redoing it yourself, one step at a time, tells you whether that's true. The notes on this page are for exactly that. They open in ${NOME_APP} on a borderless canvas, and next to every step there's room to rewrite it in your own handwriting, to draw a graph that's crooked but yours, to mark the point where you got stuck. They aren't cards to memorise: they're a starting point to fill in. When you come back to review, first try to rebuild the argument with the book closed, then compare it with what you'd written.`,
   },
   physics: {
     it: "Fisica",
     intro:
-      "In fisica le formule arrivano alla fine. Prima c'è una situazione da immaginare: un oggetto che cade, una corda che vibra, l'acqua che scorre in un tubo. Chi studia bene la disegna, ci mette le frecce, si chiede che cosa succederebbe cambiando una cosa sola. Gli appunti di questa pagina si aprono in Fluera su un canvas dove puoi fare proprio questo: schizzare la scena a mano accanto alla spiegazione, scrivere con parole tue perché il risultato ha senso, lasciare a margine una domanda per la volta dopo. Quando ripassi, prova a rifare il disegno senza guardare. Quello che riesci a ridisegnare da solo è quello che hai capito.",
+      `In fisica le formule arrivano alla fine. Prima c'è una situazione da immaginare: un oggetto che cade, una corda che vibra, l'acqua che scorre in un tubo. Chi studia bene la disegna, ci mette le frecce, si chiede che cosa succederebbe cambiando una cosa sola. Gli appunti di questa pagina si aprono in ${NOME_APP} su un canvas dove puoi fare proprio questo: schizzare la scena a mano accanto alla spiegazione, scrivere con parole tue perché il risultato ha senso, lasciare a margine una domanda per la volta dopo. Quando ripassi, prova a rifare il disegno senza guardare. Quello che riesci a ridisegnare da solo è quello che hai capito.`,
     en: "Physics",
     introEn:
-      "In physics the formulas come at the end. First there's a situation to picture: an object falling, a string vibrating, water running through a pipe. People who study well draw it, add the arrows, and ask what would happen if just one thing changed. The notes on this page open in Fluera on a canvas where you can do exactly that: sketch the scene by hand next to the explanation, write in your own words why the result makes sense, leave a question in the margin for next time. When you review, try to redraw the picture without looking. What you can redraw on your own is what you've understood.",
+      `In physics the formulas come at the end. First there's a situation to picture: an object falling, a string vibrating, water running through a pipe. People who study well draw it, add the arrows, and ask what would happen if just one thing changed. The notes on this page open in ${NOME_APP} on a canvas where you can do exactly that: sketch the scene by hand next to the explanation, write in your own words why the result makes sense, leave a question in the margin for next time. When you review, try to redraw the picture without looking. What you can redraw on your own is what you've understood.`,
   },
   chemistry: {
     it: "Chimica",
     intro:
-      "La chimica è piena di cose che non si vedono: atomi, legami, sostanze che si separano e si ricompongono. Per questo aiuta così tanto disegnarle. Uno schema fatto a mano, anche impreciso, ti costringe a decidere dove va ogni pezzo e perché. Gli appunti di questa pagina si aprono in Fluera su un canvas libero: puoi ricopiare una reazione con la tua scrittura, colorare quello che cambia fra prima e dopo, aggiungere un esempio che ti viene in mente. Un nome si dimentica in fretta; il disegno che ci hai fatto sopra resta più a lungo. Al ripasso, prova a ridisegnare lo schema senza guardarlo, poi confronta.",
+      `La chimica è piena di cose che non si vedono: atomi, legami, sostanze che si separano e si ricompongono. Per questo aiuta così tanto disegnarle. Uno schema fatto a mano, anche impreciso, ti costringe a decidere dove va ogni pezzo e perché. Gli appunti di questa pagina si aprono in ${NOME_APP} su un canvas libero: puoi ricopiare una reazione con la tua scrittura, colorare quello che cambia fra prima e dopo, aggiungere un esempio che ti viene in mente. Un nome si dimentica in fretta; il disegno che ci hai fatto sopra resta più a lungo. Al ripasso, prova a ridisegnare lo schema senza guardarlo, poi confronta.`,
     en: "Chemistry",
     introEn:
-      "Chemistry is full of things you can't see: atoms, bonds, substances that come apart and recombine. That's why drawing them helps so much. A diagram made by hand, even an imprecise one, forces you to decide where each piece goes and why. The notes on this page open in Fluera on a free canvas: you can copy out a reaction in your own handwriting, colour what changes between before and after, add an example that comes to mind. A name is quickly forgotten; the drawing you made on top of it stays longer. When you review, try to redraw the diagram without looking at it, then compare.",
+      `Chemistry is full of things you can't see: atoms, bonds, substances that come apart and recombine. That's why drawing them helps so much. A diagram made by hand, even an imprecise one, forces you to decide where each piece goes and why. The notes on this page open in ${NOME_APP} on a free canvas: you can copy out a reaction in your own handwriting, colour what changes between before and after, add an example that comes to mind. A name is quickly forgotten; the drawing you made on top of it stays longer. When you review, try to redraw the diagram without looking at it, then compare.`,
   },
   biology: {
     it: "Biologia",
     intro:
-      "La biologia chiede di ricordare i nomi delle parti, ma soprattutto di capire come lavorano insieme. Una cellula, un organo, il ciclo di vita di una pianta diventano chiari quando li disegni e colleghi i pezzi con le frecce, non quando rileggi un elenco. Gli appunti di questa pagina si aprono in Fluera su un canvas dove c'è spazio per farlo: puoi rifare uno schema a mano, scrivere accanto a ogni parte a che cosa serve con parole tue, aggiungere collegamenti che nel testo non c'erano. Quando torni a studiare, copri le etichette e prova a rimetterle da solo. Quello che non ricordi ti dice dove tornare.",
+      `La biologia chiede di ricordare i nomi delle parti, ma soprattutto di capire come lavorano insieme. Una cellula, un organo, il ciclo di vita di una pianta diventano chiari quando li disegni e colleghi i pezzi con le frecce, non quando rileggi un elenco. Gli appunti di questa pagina si aprono in ${NOME_APP} su un canvas dove c'è spazio per farlo: puoi rifare uno schema a mano, scrivere accanto a ogni parte a che cosa serve con parole tue, aggiungere collegamenti che nel testo non c'erano. Quando torni a studiare, copri le etichette e prova a rimetterle da solo. Quello che non ricordi ti dice dove tornare.`,
     en: "Biology",
     introEn:
-      "Biology asks you to remember the names of the parts, but above all to understand how they work together. A cell, an organ, the life cycle of a plant become clear when you draw them and link the pieces with arrows, not when you reread a list. The notes on this page open in Fluera on a canvas with room to do that: you can redo a diagram by hand, write next to each part what it's for in your own words, add links that weren't in the text. When you come back to study, cover the labels and try to put them back yourself. What you don't remember tells you where to go back to.",
+      `Biology asks you to remember the names of the parts, but above all to understand how they work together. A cell, an organ, the life cycle of a plant become clear when you draw them and link the pieces with arrows, not when you reread a list. The notes on this page open in ${NOME_APP} on a canvas with room to do that: you can redo a diagram by hand, write next to each part what it's for in your own words, add links that weren't in the text. When you come back to study, cover the labels and try to put them back yourself. What you don't remember tells you where to go back to.`,
   },
   medicine: {
     it: "Medicina",
     intro:
-      "Studiare medicina vuol dire ricordare molto e, soprattutto, collegare: un sintomo a ciò che lo provoca, una causa a una cura. Rileggere e sottolineare dà la sensazione di sapere, ma il collegamento si costruisce solo quando lo scrivi tu. Gli appunti di questa pagina si aprono in Fluera su un canvas libero, dove puoi fare mappe a mano, disegnare un organo e annotarlo, spiegare un passaggio con le tue parole come se dovessi raccontarlo a un compagno. Sono materiale per studiare, non indicazioni sulla salute di nessuno. Al ripasso, prova a ricostruire il percorso a libro chiuso e guarda dove si interrompe: è lì che vale la pena tornare.",
+      `Studiare medicina vuol dire ricordare molto e, soprattutto, collegare: un sintomo a ciò che lo provoca, una causa a una cura. Rileggere e sottolineare dà la sensazione di sapere, ma il collegamento si costruisce solo quando lo scrivi tu. Gli appunti di questa pagina si aprono in ${NOME_APP} su un canvas libero, dove puoi fare mappe a mano, disegnare un organo e annotarlo, spiegare un passaggio con le tue parole come se dovessi raccontarlo a un compagno. Sono materiale per studiare, non indicazioni sulla salute di nessuno. Al ripasso, prova a ricostruire il percorso a libro chiuso e guarda dove si interrompe: è lì che vale la pena tornare.`,
     en: "Medicine",
     introEn:
-      "Studying medicine means remembering a lot and, above all, connecting: a symptom to what causes it, a cause to a treatment. Rereading and underlining gives you the feeling of knowing, but the connection is only built when you write it yourself. The notes on this page open in Fluera on a free canvas, where you can make maps by hand, draw an organ and annotate it, explain a step in your own words as if you were telling a classmate. They are study material, not advice about anyone's health. When you review, try to rebuild the pathway with the book closed and see where it breaks off: that's where it's worth going back.",
+      `Studying medicine means remembering a lot and, above all, connecting: a symptom to what causes it, a cause to a treatment. Rereading and underlining gives you the feeling of knowing, but the connection is only built when you write it yourself. The notes on this page open in ${NOME_APP} on a free canvas, where you can make maps by hand, draw an organ and annotate it, explain a step in your own words as if you were telling a classmate. They are study material, not advice about anyone's health. When you review, try to rebuild the pathway with the book closed and see where it breaks off: that's where it's worth going back.`,
   },
   law: {
     it: "Diritto",
     intro:
-      "Nel diritto le parole contano una per una, e proprio per questo imparare a memoria non basta. Serve capire perché una regola esiste, a quali casi si applica e dove si ferma. Scriverlo a mano, con parole tue, è il modo più onesto per scoprire se l'hai capito davvero. Gli appunti di questa pagina si aprono in Fluera su un canvas dove puoi riassumere una regola accanto al testo, disegnare lo schema di chi fa che cosa, annotare un esempio concreto che ti aiuta a ricordarla. Sono materiale di studio, non consulenza. Al ripasso, prova a spiegare la regola a libro chiuso, poi confronta con quello che avevi scritto.",
+      `Nel diritto le parole contano una per una, e proprio per questo imparare a memoria non basta. Serve capire perché una regola esiste, a quali casi si applica e dove si ferma. Scriverlo a mano, con parole tue, è il modo più onesto per scoprire se l'hai capito davvero. Gli appunti di questa pagina si aprono in ${NOME_APP} su un canvas dove puoi riassumere una regola accanto al testo, disegnare lo schema di chi fa che cosa, annotare un esempio concreto che ti aiuta a ricordarla. Sono materiale di studio, non consulenza. Al ripasso, prova a spiegare la regola a libro chiuso, poi confronta con quello che avevi scritto.`,
     en: "Law",
     introEn:
-      "In law every word counts, and that's exactly why memorising isn't enough. You need to understand why a rule exists, which cases it applies to and where it stops. Writing it by hand, in your own words, is the most honest way to find out whether you've really understood it. The notes on this page open in Fluera on a canvas where you can summarise a rule next to the text, draw a diagram of who does what, and note down a concrete example that helps you remember it. They are study material, not legal advice. When you review, try to explain the rule with the book closed, then compare it with what you'd written.",
+      `In law every word counts, and that's exactly why memorising isn't enough. You need to understand why a rule exists, which cases it applies to and where it stops. Writing it by hand, in your own words, is the most honest way to find out whether you've really understood it. The notes on this page open in ${NOME_APP} on a canvas where you can summarise a rule next to the text, draw a diagram of who does what, and note down a concrete example that helps you remember it. They are study material, not legal advice. When you review, try to explain the rule with the book closed, then compare it with what you'd written.`,
   },
   economics: {
     it: "Economia",
     intro:
-      "L'economia parla di scelte: che cosa fanno le persone, le imprese e gli stati quando le risorse non bastano per tutto. Molte idee si capiscono meglio con un disegno: curve che si incontrano, una freccia che mostra chi paga e chi riceve. Gli appunti di questa pagina si aprono in Fluera su un canvas libero, dove puoi ridisegnare un grafico a mano, scrivere accanto che cosa succede se cambia una cosa sola, aggiungere un esempio preso dalla vita di tutti i giorni. Quando ripassi, prova a rifare il ragionamento senza guardare: se sai spiegarlo con parole semplici, l'hai fatto tuo.",
+      `L'economia parla di scelte: che cosa fanno le persone, le imprese e gli stati quando le risorse non bastano per tutto. Molte idee si capiscono meglio con un disegno: curve che si incontrano, una freccia che mostra chi paga e chi riceve. Gli appunti di questa pagina si aprono in ${NOME_APP} su un canvas libero, dove puoi ridisegnare un grafico a mano, scrivere accanto che cosa succede se cambia una cosa sola, aggiungere un esempio preso dalla vita di tutti i giorni. Quando ripassi, prova a rifare il ragionamento senza guardare: se sai spiegarlo con parole semplici, l'hai fatto tuo.`,
     en: "Economics",
     introEn:
-      "Economics is about choices: what people, businesses and governments do when resources aren't enough for everything. Many ideas are easier to grasp with a drawing: curves that meet, an arrow showing who pays and who receives. The notes on this page open in Fluera on a free canvas, where you can redraw a graph by hand, write next to it what happens if just one thing changes, add an example from everyday life. When you review, try to redo the reasoning without looking: if you can explain it in simple words, you've made it yours.",
+      `Economics is about choices: what people, businesses and governments do when resources aren't enough for everything. Many ideas are easier to grasp with a drawing: curves that meet, an arrow showing who pays and who receives. The notes on this page open in ${NOME_APP} on a free canvas, where you can redraw a graph by hand, write next to it what happens if just one thing changes, add an example from everyday life. When you review, try to redo the reasoning without looking: if you can explain it in simple words, you've made it yours.`,
   },
   philosophy: {
     it: "Filosofia",
     intro:
-      "In filosofia non si studia un elenco di risposte, ma il modo in cui qualcuno ha provato a ragionare su una domanda. Per seguirlo bisogna rallentare: riscrivere un argomento con parole tue, chiederti se sei d'accordo, cercare il punto in cui potrebbe non reggere. Gli appunti di questa pagina si aprono in Fluera su un canvas dove puoi farlo a mano, accanto al testo: mettere in fila i passaggi di un ragionamento, collegare pensatori diversi con una freccia, scrivere a margine un'obiezione tua. Quando ripassi, prova a raccontare l'idea a libro chiuso, come se la spiegassi a qualcuno che non l'ha mai sentita.",
+      `In filosofia non si studia un elenco di risposte, ma il modo in cui qualcuno ha provato a ragionare su una domanda. Per seguirlo bisogna rallentare: riscrivere un argomento con parole tue, chiederti se sei d'accordo, cercare il punto in cui potrebbe non reggere. Gli appunti di questa pagina si aprono in ${NOME_APP} su un canvas dove puoi farlo a mano, accanto al testo: mettere in fila i passaggi di un ragionamento, collegare pensatori diversi con una freccia, scrivere a margine un'obiezione tua. Quando ripassi, prova a raccontare l'idea a libro chiuso, come se la spiegassi a qualcuno che non l'ha mai sentita.`,
     en: "Philosophy",
     introEn:
-      "In philosophy you don't study a list of answers, but the way someone tried to reason about a question. To follow it you have to slow down: rewrite an argument in your own words, ask yourself whether you agree, look for the point where it might not hold. The notes on this page open in Fluera on a canvas where you can do it by hand, next to the text: line up the steps of an argument, connect different thinkers with an arrow, write an objection of your own in the margin. When you review, try to tell the idea with the book closed, as if you were explaining it to someone who has never heard it.",
+      `In philosophy you don't study a list of answers, but the way someone tried to reason about a question. To follow it you have to slow down: rewrite an argument in your own words, ask yourself whether you agree, look for the point where it might not hold. The notes on this page open in ${NOME_APP} on a canvas where you can do it by hand, next to the text: line up the steps of an argument, connect different thinkers with an arrow, write an objection of your own in the margin. When you review, try to tell the idea with the book closed, as if you were explaining it to someone who has never heard it.`,
   },
   history: {
     it: "Storia",
     intro:
-      "La storia si ricorda meglio quando diventa un racconto e non una lista di date. Chi ha deciso che cosa, perché, e che cosa è cambiato dopo: sono queste le domande che tengono insieme i fatti. Gli appunti di questa pagina si aprono in Fluera su un canvas libero, dove puoi tracciare a mano una linea del tempo, collegare una causa alle sue conseguenze con una freccia, disegnare una cartina approssimativa per capire dove succedono le cose. Scrivere il racconto con le tue parole è già un modo di studiarlo. Al ripasso, prova a rimettere in ordine gli eventi senza guardare, poi controlla.",
+      `La storia si ricorda meglio quando diventa un racconto e non una lista di date. Chi ha deciso che cosa, perché, e che cosa è cambiato dopo: sono queste le domande che tengono insieme i fatti. Gli appunti di questa pagina si aprono in ${NOME_APP} su un canvas libero, dove puoi tracciare a mano una linea del tempo, collegare una causa alle sue conseguenze con una freccia, disegnare una cartina approssimativa per capire dove succedono le cose. Scrivere il racconto con le tue parole è già un modo di studiarlo. Al ripasso, prova a rimettere in ordine gli eventi senza guardare, poi controlla.`,
     en: "History",
     introEn:
-      "History is easier to remember when it becomes a story rather than a list of dates. Who decided what, why, and what changed afterwards: these are the questions that hold the facts together. The notes on this page open in Fluera on a free canvas, where you can draw a timeline by hand, link a cause to its consequences with an arrow, sketch a rough map to understand where things happen. Writing the story in your own words is already a way of studying it. When you review, try to put the events back in order without looking, then check.",
+      `History is easier to remember when it becomes a story rather than a list of dates. Who decided what, why, and what changed afterwards: these are the questions that hold the facts together. The notes on this page open in ${NOME_APP} on a free canvas, where you can draw a timeline by hand, link a cause to its consequences with an arrow, sketch a rough map to understand where things happen. Writing the story in your own words is already a way of studying it. When you review, try to put the events back in order without looking, then check.`,
   },
   language: {
     it: "Lingue",
     intro:
-      "Una lingua si impara usandola, e scrivere a mano è un modo di usarla. Ricopiare una frase, cambiarla, sbagliare e correggerti lascia una traccia che la sola lettura non lascia. Gli appunti di questa pagina si aprono in Fluera su un canvas libero, dove puoi scrivere parole ed esempi con la tua calligrafia, annotare accanto una frase tua che le usa, disegnare un piccolo schema quando una regola ti confonde. Per le lingue con un altro alfabeto, tracciare i caratteri con la penna aiuta a riconoscerli. Al ripasso, copri la traduzione e prova a ricordare prima di guardare.",
+      `Una lingua si impara usandola, e scrivere a mano è un modo di usarla. Ricopiare una frase, cambiarla, sbagliare e correggerti lascia una traccia che la sola lettura non lascia. Gli appunti di questa pagina si aprono in ${NOME_APP} su un canvas libero, dove puoi scrivere parole ed esempi con la tua calligrafia, annotare accanto una frase tua che le usa, disegnare un piccolo schema quando una regola ti confonde. Per le lingue con un altro alfabeto, tracciare i caratteri con la penna aiuta a riconoscerli. Al ripasso, copri la traduzione e prova a ricordare prima di guardare.`,
     en: "Languages",
     introEn:
-      "You learn a language by using it, and writing by hand is a way of using it. Copying a sentence, changing it, making mistakes and correcting yourself leaves a trace that reading alone doesn't. The notes on this page open in Fluera on a free canvas, where you can write words and examples in your own handwriting, note down a sentence of your own that uses them, draw a small diagram when a rule confuses you. For languages with a different alphabet, tracing the characters with a pen helps you recognise them. When you review, cover the translation and try to remember before you look.",
+      `You learn a language by using it, and writing by hand is a way of using it. Copying a sentence, changing it, making mistakes and correcting yourself leaves a trace that reading alone doesn't. The notes on this page open in ${NOME_APP} on a free canvas, where you can write words and examples in your own handwriting, note down a sentence of your own that uses them, draw a small diagram when a rule confuses you. For languages with a different alphabet, tracing the characters with a pen helps you recognise them. When you review, cover the translation and try to remember before you look.`,
   },
   cs: {
     it: "Informatica",
     intro:
-      "In informatica capire un'idea viene prima di scrivere il codice. Come si muovono i dati, in che ordine avvengono i passaggi, che cosa succede quando qualcosa va storto: spesso lo vedi davvero solo quando lo disegni. Gli appunti di questa pagina si aprono in Fluera su un canvas libero, dove puoi schizzare a mano uno schema a blocchi, seguire con le frecce il percorso di un'informazione, scrivere accanto a un esempio che cosa fa ogni pezzo, con parole tue. Quando ripassi, prova a rifare lo schema senza guardare e a spiegarlo ad alta voce. Il punto in cui ti fermi è quello da ristudiare.",
+      `In informatica capire un'idea viene prima di scrivere il codice. Come si muovono i dati, in che ordine avvengono i passaggi, che cosa succede quando qualcosa va storto: spesso lo vedi davvero solo quando lo disegni. Gli appunti di questa pagina si aprono in ${NOME_APP} su un canvas libero, dove puoi schizzare a mano uno schema a blocchi, seguire con le frecce il percorso di un'informazione, scrivere accanto a un esempio che cosa fa ogni pezzo, con parole tue. Quando ripassi, prova a rifare lo schema senza guardare e a spiegarlo ad alta voce. Il punto in cui ti fermi è quello da ristudiare.`,
     en: "Computer science",
     introEn:
-      "In computer science, understanding an idea comes before writing the code. How data moves, in what order the steps happen, what happens when something goes wrong: often you only really see it when you draw it. The notes on this page open in Fluera on a free canvas, where you can sketch a block diagram by hand, follow the path of a piece of information with arrows, write next to an example what each part does, in your own words. When you review, try to redo the diagram without looking and to explain it out loud. The point where you stop is the one to study again.",
+      `In computer science, understanding an idea comes before writing the code. How data moves, in what order the steps happen, what happens when something goes wrong: often you only really see it when you draw it. The notes on this page open in ${NOME_APP} on a free canvas, where you can sketch a block diagram by hand, follow the path of a piece of information with arrows, write next to an example what each part does, in your own words. When you review, try to redo the diagram without looking and to explain it out loud. The point where you stop is the one to study again.`,
   },
 };
 const ALIAS_MATERIA: Record<string, string> = {
@@ -1000,7 +1163,7 @@ const TESTI_IT = {
   catalogo: "Catalogo",
   entraBeta: "Entra nella beta",
   sezioni: "Sezioni",
-  cheCos: "Che cos'è Fluera →",
+  cheCos: `Che cos'è ${NOME_APP} →`,
   segnalaContenuto: "Segnala questo contenuto",
   infoLegali: "Informazioni legali",
   privacyNome: "Privacy",
@@ -1013,7 +1176,7 @@ const TESTI_IT = {
   riprova: "Riprova",
   elencoNo: ["Elenco non trovato", "Questo elenco non c'è, o non c'è ancora."],
   tuttiTemplate: "Tutti i template",
-  vaiAFluera: "Vai a Fluera",
+  vaiAFluera: `Vai a ${NOME_APP}`,
   appunti: "Appunti",
   percorso: "Percorso",
   materie: "Materie",
@@ -1032,12 +1195,12 @@ const TESTI_IT = {
   materieECorsi: "Materie e corsi",
   vediTutti: "Vedi tutti",
   vetrine: {
-    in_evidenza: ["In evidenza", "Selezionati dal team Fluera"],
+    in_evidenza: ["In evidenza", `Selezionati dal team ${NOME_APP}`],
     piu_efficaci: ["Provati efficaci", "Template che aumentano davvero la ritenzione"],
     di_tendenza: ["Di tendenza", "Popolari tra chi studia questa settimana"],
     novita: ["Novità", "Appena pubblicati"],
   } as Record<string, [string, string]>,
-  selezionati: "Selezionati dal team Fluera",
+  selezionati: `Selezionati dal team ${NOME_APP}`,
   senzaTitolo: "Senza titolo",
   nuovo: "Nuovo",
   ufficiale: "Ufficiale",
@@ -1047,16 +1210,16 @@ const TESTI_IT = {
   voti: (n: number) => `${n} vot${n === 1 ? "o" : "i"}`,
   votoAria: (v: string) => `Valutazione ${v} su 5`,
   titoloIndice: "Template di studio e appunti per materia",
-  descIndice: "Pack di appunti divisi per materia, da aprire in Fluera: un canvas per imparare, dove ci scrivi sopra a mano.",
+  descIndice: `Pack di appunti divisi per materia, da aprire in ${NOME_APP}: un canvas per imparare, dove ci scrivi sopra a mano.`,
   paginaN: (n: number) => ` · pagina ${n}`,
   vuoto: ["Ancora nessun template", "I pack di studio arrivano presto. Torna a trovarci!"],
-  scopri: "Scopri Fluera",
-  fasciaTeam: ["Template di studio dal team Fluera", "Appunti scritti a mano, gratis da installare in Fluera."],
+  scopri: `Scopri ${NOME_APP}`,
+  fasciaTeam: [`Template di studio dal team ${NOME_APP}`, `Appunti scritti a mano, gratis da installare in ${NOME_APP}.`],
   fasciaCommunity: ["Template di studio dalla community", "Appunti scritti a mano da chi studia, gratis da installare."],
   appuntiDi: (m: string) => `Appunti di ${m}`,
   descElenco: (cosa: string) =>
-    `Appunti di ${cosa} da aprire in Fluera, un canvas per imparare: ci scrivi sopra a mano e li ripassi a libro chiuso.`,
-  quantiTemplate: (n: number) => `${n} template di studio da aprire in Fluera.`,
+    `Appunti di ${cosa} da aprire in ${NOME_APP}, un canvas per imparare: ci scrivi sopra a mano e li ripassi a libro chiuso.`,
+  quantiTemplate: (n: number) => `${n} template di studio da aprire in ${NOME_APP}.`,
   studiareAMano: (m: string) => `Studiare ${m} a mano`,
   cercaSotto: "Cerca per titolo, corso o materia.",
   cercaLunghezza: "Scrivi da due a ottanta caratteri.",
@@ -1068,11 +1231,11 @@ const TESTI_IT = {
   risultati: "Risultati",
   risultatiPer: (q: string) => `Risultati per «${q}»`,
   cercaTitolo: (q: string) => `«${q}» · `,
-  cercaDesc: "Cerca fra i template di studio da aprire in Fluera.",
+  cercaDesc: `Cerca fra i template di studio da aprire in ${NOME_APP}.`,
   templateDiStudio: "Template di studio",
   anonimo: "@anonimo",
   descPack: (materia: string | null, n: number) =>
-    `Un template di studio${materia ? ` di ${materia}` : ""} con ${n} concett${n === 1 ? "o" : "i"}. Installalo in Fluera e parte un ripasso programmato — il trapianto cognitivo nel tuo modello di studio.`,
+    `Un template di studio${materia ? ` di ${materia}` : ""} con ${n} concett${n === 1 ? "o" : "i"}. Installalo in ${NOME_APP} e parte un ripasso programmato — il trapianto cognitivo nel tuo modello di studio.`,
   /// Il nome della materia dentro una frase: minuscolo in italiano («di fisica»).
   materiaInFrase: (m: string) => m.toLowerCase(),
   votoDa5: "Il voto compare da 5 voti",
@@ -1082,60 +1245,71 @@ const TESTI_IT = {
   generatoIa: "Generato dall'IA",
   di: (a: string) => `di ${a}`,
   misuratoSu: (n: string, uno: boolean) => `misurato su ${n} student${uno ? "e" : "i"}`,
-  apri: "Apri in Fluera",
-  notaApri: "Si apre Fluera sul tuo computer, se è installata. Non ce l'hai? Entra nella beta.",
+  apri: `Apri in ${NOME_APP}`,
+  notaApri: `Si apre ${NOME_APP} sul tuo computer, se è installata. Non ce l'hai? Entra nella beta.`,
   segnala: "Segnala",
   argomenti: "Argomenti",
   descrizione: "Descrizione",
   nessunaDesc: "Nessuna descrizione disponibile.",
   notaModello:
-    "Aprendolo in Fluera, i concetti di questo template entrano nel tuo modello di studio, con un primo ripasso programmato per domani.",
+    `Aprendolo in ${NOME_APP}, i concetti di questo template entrano nel tuo modello di studio, con un primo ripasso programmato per domani.`,
   potrebbero: "Ti potrebbero interessare",
   altriTemplate: "Altri template",
   tuttiGliAppuntiDi: (m: string) => `Tutti gli appunti di ${m} →`,
   tuttoCatalogo: "Tutto il catalogo →",
-  riservata: ["Contenuto disponibile nell'app", "Questo contenuto è disponibile nell'app Fluera.", "Per vederlo apri il link in Fluera."],
+  riservata: ["Contenuto disponibile nell'app", `Questo contenuto è disponibile nell'app ${NOME_APP}.`, `Per vederlo apri il link in ${NOME_APP}.`],
   // Le pagine di consegna (2026-09-30): scheda privata, invito, Ghost Map,
   // rientro dall'assistente, collegamento OAuth del connettore.
-  installa: (computer: boolean): string => (computer ? "Non ce l'hai? Scopri Fluera" : "Non ce l'hai? Installa Fluera"),
+  installa: (computer: boolean): string => (computer ? `Non ce l'hai? Scopri ${NOME_APP}` : `Non ce l'hai? Installa ${NOME_APP}`),
   privata: {
     titolo: "Qualcuno ti ha condiviso una scheda di studio",
-    desc: "Una scheda privata su Fluera. Solo chi ha il link può vederla, e chi l'ha mandata può togliere l'accesso quando vuole.",
+    desc: `Una scheda privata su ${NOME_APP}. Solo chi ha il link può vederla, e chi l'ha mandata può togliere l'accesso quando vuole.`,
     etichetta: "Privata · revocabile · non compare in nessuna ricerca",
     rotto: "Il link sembra incompleto: manca la parte dopo il #. Chiedi a chi te l'ha mandato di reincollarlo per intero.",
     anteprima: "Vedrai l'anteprima prima di decidere se installarla nei tuoi appunti.",
-    riapri: ["Se installi Fluera adesso, ", "riapri questo link", " dopo: la parte segreta non sopravvive al passaggio dallo store."],
+    riapri: [`Se installi ${NOME_APP} adesso, `, "riapri questo link", " dopo: la parte segreta non sopravvive al passaggio dallo store."],
     og: ["Scheda privata", "Qualcuno ti ha condiviso i suoi appunti", "Solo chi ha il link può vederla"],
   },
   invito: {
     titolo: "Ti hanno invitato a studiare insieme",
-    quaderno: "Un quaderno condiviso su Fluera: si scrive sullo stesso foglio, ognuno dal proprio dispositivo.",
-    tela: "Una tela condivisa su Fluera: due persone che scrivono sullo stesso foglio, in tempo reale.",
+    quaderno: `Un canvas condiviso su ${NOME_APP}: si scrive sullo stesso foglio, ognuno dal proprio dispositivo.`,
+    tela: `Un canvas condiviso su ${NOME_APP}: due persone che scrivono sullo stesso foglio, in tempo reale.`,
     stanza: "Stanza",
     scadeQuaderno: "L'invito scade: se lo apri più tardi, chiedi un link nuovo a chi te l'ha mandato.",
-    scadeTela: "La sessione è dal vivo: l'invito vale finché chi ti ha invitato tiene aperta la tela.",
+    scadeTela: "La sessione è dal vivo: l'invito vale finché chi ti ha invitato tiene aperto il canvas.",
   },
   mappa: {
     titolo: "Una mappa di cosa manca",
-    aperta: "Una Ghost Map di Fluera: cosa è capito, cosa manca, e i collegamenti fra i concetti.",
-    oscurata: "Una Ghost Map di Fluera: la forma di quello che serve ancora studiare. I titoli sono oscurati.",
+    aperta: `Una Ghost Map di ${NOME_APP}: cosa è capito, cosa manca, e i collegamenti fra i concetti.`,
+    oscurata: `Una Ghost Map di ${NOME_APP}: la forma di quello che serve ancora studiare. I titoli sono oscurati.`,
     fatta: ["Fatta con ", " — il learning canvas che ti ri-studia."],
     rimossa: ["Non più disponibile", "Questa mappa è stata rimossa o non è più pubblica."],
   },
   rientro: {
     titolo: (concetto: string | null) => (concetto ? `«${concetto}» ti aspetta` : "Il tuo ripasso ti aspetta"),
     corpo: (concetto: boolean): string =>
-      concetto ? "Questo link riapre i tuoi appunti su questo concetto, dentro Fluera." : "Questo link riapre un tuo quaderno dentro Fluera.",
+      concetto ? `Questo link riapre i tuoi appunti su questo concetto, dentro ${NOME_APP}.` : `Questo link riapre un tuo canvas dentro ${NOME_APP}.`,
     gia: "Ho già l'app",
-    scarica: "Scarica Fluera",
+    scarica: `Scarica ${NOME_APP}`,
     nota: "Il ripasso che conta si fa qui: a libro chiuso, con la tua calligrafia.",
+  },
+  // /plans (coda 230): dal paywall del computer al telefono. «Mentore», mai «IA».
+  piani: {
+    nomi: { mentor: "Mentore", anywhere: "Ovunque", both: "Mentore e Ovunque" } as Record<Piano, string>,
+    titolo: (app: string, piano: string | null) =>
+      piano ? `Attiva ${app} ${piano} dal telefono` : `Abbonati a ${app} dal telefono`,
+    corpo: "L'abbonamento si attiva dall'app sul telefono e si paga con lo store, come per ogni app.",
+    apri: (app: string) => `Apri ${app}`,
+    scaricaPlay: "Scarica da Google Play",
+    scaricaApple: "Scarica da App Store",
+    poi: "Poi accedi con lo stesso account del computer: il computer si sblocca da solo.",
   },
   oauth: {
     collega: "Collega il tuo assistente",
-    vuole: (app: string) => `${app} vuole collegarsi a Fluera`,
-    accedi: "Per continuare, accedi con l'account che usi su Fluera. Non serve una password: si entra con Google o Apple, come nell'app.",
-    accediBtn: "Accedi a Fluera",
-    password: "Fluera non riceve la tua password: l'accesso avviene sul provider che hai scelto.",
+    vuole: (app: string) => `${app} vuole collegarsi a ${NOME_APP}`,
+    accedi: `Per continuare, accedi con l'account che usi su ${NOME_APP}. Non serve una password: si entra con Google o Apple, come nell'app.`,
+    accediBtn: `Accedi a ${NOME_APP}`,
+    password: `${NOME_APP} non riceve la tua password: l'accesso avviene sul provider che hai scelto.`,
     autorizzare: "Autorizzare?",
     potra: (app: string) => `${app} potrà leggere il tuo stato di studio`,
     consegnato: ["L'accesso verrà consegnato a ", ". Se il collegamento non l'hai avviato tu, annulla."],
@@ -1148,7 +1322,7 @@ const TESTI_IT = {
       "i topic su cui vai peggio.",
     ],
     maiTitolo: "Cosa non vedrà mai:",
-    mai: "i tuoi appunti, la tua calligrafia, il testo riconosciuto, le immagini. E non può scrivere nulla: il ripasso che conta si fa dentro Fluera, a libro chiuso.",
+    mai: `i tuoi appunti, la tua calligrafia, il testo riconosciuto, le immagini. E non può scrivere nulla: il ripasso che conta si fa dentro ${NOME_APP}, a libro chiuso.`,
     autorizza: "Autorizza",
     annulla: "Annulla",
     come: (email: string) =>
@@ -1165,11 +1339,11 @@ const TESTI_IT = {
     ora: ["Riprova", "Non è stato possibile completare ora."],
     manca: ["Manca un passaggio", "Prima attiva «Assistente AI collegato»"],
     mancaPerche: "Il collegamento legge il tuo estratto di studio, e quell'estratto viene pubblicato solo con il tuo consenso.",
-    mancaPassi: ["Apri Fluera → Impostazioni → Privacy → ", "Assistente AI collegato", ", poi riprova da qui."],
+    mancaPassi: [`Apri ${NOME_APP} → Impostazioni → Privacy → `, "Assistente AI collegato", ", poi riprova da qui."],
     // 361: il consenso c'è, la linea IA no (mai avuta, o scaduta).
-    mancaIa: ["Serve Fluera Mentore", "Collegare il tuo assistente fa parte di Mentore"],
-    mancaIaPerche: "Collegare il tuo assistente fa parte dell'IA di Fluera, cioè di Fluera Mentore, e su questo account Mentore non è attivo.",
-    mancaIaPassi: "Attiva Mentore dall'app Fluera, poi riprova da qui.",
+    mancaIa: [`Serve ${NOME_APP} Mentore`, "Collegare il tuo assistente fa parte di Mentore"],
+    mancaIaPerche: `Collegare il tuo assistente fa parte dell'IA di ${NOME_APP}, cioè di ${NOME_APP} Mentore, e su questo account Mentore non è attivo.`,
+    mancaIaPassi: `Attiva Mentore dall'app ${NOME_APP}, poi riprova da qui.`,
   },
   categorie: {
     study: "Studio",
@@ -1197,7 +1371,7 @@ const TESTI_EN: Testi = {
   catalogo: "Catalogue",
   entraBeta: "Join the beta",
   sezioni: "Sections",
-  cheCos: "What is Fluera →",
+  cheCos: `What is ${NOME_APP} →`,
   segnalaContenuto: "Report this content",
   infoLegali: "Legal information",
   privacyNome: "Privacy",
@@ -1210,7 +1384,7 @@ const TESTI_EN: Testi = {
   riprova: "Try again",
   elencoNo: ["List not found", "This list doesn't exist, or doesn't exist yet."],
   tuttiTemplate: "All templates",
-  vaiAFluera: "Go to Fluera",
+  vaiAFluera: `Go to ${NOME_APP}`,
   appunti: "Notes",
   percorso: "Breadcrumb",
   materie: "Subjects",
@@ -1229,12 +1403,12 @@ const TESTI_EN: Testi = {
   materieECorsi: "Subjects and courses",
   vediTutti: "See all",
   vetrine: {
-    in_evidenza: ["Featured", "Hand-picked by the Fluera team"],
+    in_evidenza: ["Featured", `Hand-picked by the ${NOME_APP} team`],
     piu_efficaci: ["Proven effective", "Templates that measurably lift retention"],
     di_tendenza: ["Trending", "Popular with learners this week"],
     novita: ["New", "Just published"],
   },
-  selezionati: "Hand-picked by the Fluera team",
+  selezionati: `Hand-picked by the ${NOME_APP} team`,
   senzaTitolo: "Untitled",
   nuovo: "New",
   ufficiale: "Official",
@@ -1244,16 +1418,16 @@ const TESTI_EN: Testi = {
   voti: (n: number) => `${n} rating${n === 1 ? "" : "s"}`,
   votoAria: (v: string) => `Rated ${v} out of 5`,
   titoloIndice: "Study templates and notes by subject",
-  descIndice: "Study notes sorted by subject, to open in Fluera: a canvas for learning, where you write on them by hand.",
+  descIndice: `Study notes sorted by subject, to open in ${NOME_APP}: a canvas for learning, where you write on them by hand.`,
   paginaN: (n: number) => ` · page ${n}`,
   vuoto: ["No templates yet", "Study packs are on their way. Come back soon!"],
-  scopri: "Discover Fluera",
-  fasciaTeam: ["Study templates from the Fluera team", "Handwritten notes, free to install in Fluera."],
+  scopri: `Discover ${NOME_APP}`,
+  fasciaTeam: [`Study templates from the ${NOME_APP} team`, `Handwritten notes, free to install in ${NOME_APP}.`],
   fasciaCommunity: ["Study templates from the community", "Handwritten notes by learners, free to install."],
   appuntiDi: (m: string) => `${m} notes`,
   descElenco: (cosa: string) =>
-    `${cosa} notes to open in Fluera, a canvas for learning: you write on them by hand and review them with the book closed.`,
-  quantiTemplate: (n: number) => `${n} study template${n === 1 ? "" : "s"} to open in Fluera.`,
+    `${cosa} notes to open in ${NOME_APP}, a canvas for learning: you write on them by hand and review them with the book closed.`,
+  quantiTemplate: (n: number) => `${n} study template${n === 1 ? "" : "s"} to open in ${NOME_APP}.`,
   studiareAMano: (m: string) => `Studying ${m} by hand`,
   cercaSotto: "Search by title, course or subject.",
   cercaLunghezza: "Type between two and eighty characters.",
@@ -1265,11 +1439,11 @@ const TESTI_EN: Testi = {
   risultati: "Results",
   risultatiPer: (q: string) => `Results for “${q}”`,
   cercaTitolo: (q: string) => `“${q}” · `,
-  cercaDesc: "Search the study templates you can open in Fluera.",
+  cercaDesc: `Search the study templates you can open in ${NOME_APP}.`,
   templateDiStudio: "Study template",
   anonimo: "@anonymous",
   descPack: (materia: string | null, n: number) =>
-    `A ${materia ? `${materia} ` : ""}study template with ${n} concept${n === 1 ? "" : "s"}. Install it in Fluera and a scheduled review begins — the concepts move into your own study model.`,
+    `A ${materia ? `${materia} ` : ""}study template with ${n} concept${n === 1 ? "" : "s"}. Install it in ${NOME_APP} and a scheduled review begins — the concepts move into your own study model.`,
   materiaInFrase: (m: string) => m,
   votoDa5: "The rating appears from 5 ratings",
   valutazione: "Rating",
@@ -1278,58 +1452,68 @@ const TESTI_EN: Testi = {
   generatoIa: "AI-generated",
   di: (a: string) => `by ${a}`,
   misuratoSu: (n: string, uno: boolean) => `measured on ${n} student${uno ? "" : "s"}`,
-  apri: "Open in Fluera",
-  notaApri: "Fluera opens on your computer, if it's installed. Don't have it? Join the beta.",
+  apri: `Open in ${NOME_APP}`,
+  notaApri: `${NOME_APP} opens on your computer, if it's installed. Don't have it? Join the beta.`,
   segnala: "Report",
   argomenti: "Topics",
   descrizione: "Description",
   nessunaDesc: "No description available.",
   notaModello:
-    "When you open it in Fluera, the concepts in this template join your study model, with a first review scheduled for tomorrow.",
+    `When you open it in ${NOME_APP}, the concepts in this template join your study model, with a first review scheduled for tomorrow.`,
   potrebbero: "You might also like",
   altriTemplate: "More templates",
   tuttiGliAppuntiDi: (m: string) => `All ${m} notes →`,
   tuttoCatalogo: "The whole catalogue →",
-  riservata: ["Content available in the app", "This content is available in the Fluera app.", "To see it, open the link in Fluera."],
-  installa: (computer: boolean): string => (computer ? "Don't have it? Discover Fluera" : "Don't have it? Install Fluera"),
+  riservata: ["Content available in the app", `This content is available in the ${NOME_APP} app.`, `To see it, open the link in ${NOME_APP}.`],
+  installa: (computer: boolean): string => (computer ? `Don't have it? Discover ${NOME_APP}` : `Don't have it? Install ${NOME_APP}`),
   privata: {
     titolo: "Someone shared a study template with you",
-    desc: "A private template on Fluera. Only people with the link can see it, and whoever sent it can remove access at any time.",
+    desc: `A private template on ${NOME_APP}. Only people with the link can see it, and whoever sent it can remove access at any time.`,
     etichetta: "Private · revocable · never appears in any search",
     rotto: "The link looks incomplete: the part after the # is missing. Ask whoever sent it to paste it again in full.",
     anteprima: "You'll see a preview before deciding whether to add it to your notes.",
-    riapri: ["If you install Fluera now, ", "open this link again", " afterwards: the secret part doesn't survive the trip through the store."],
+    riapri: [`If you install ${NOME_APP} now, `, "open this link again", " afterwards: the secret part doesn't survive the trip through the store."],
     og: ["Private template", "Someone shared their notes with you", "Only people with the link can see it"],
   },
   invito: {
     titolo: "You've been invited to study together",
-    quaderno: "A shared notebook on Fluera: everyone writes on the same page, each from their own device.",
-    tela: "A shared canvas on Fluera: two people writing on the same page, in real time.",
+    quaderno: `A shared notebook on ${NOME_APP}: everyone writes on the same page, each from their own device.`,
+    tela: `A shared canvas on ${NOME_APP}: two people writing on the same page, in real time.`,
     stanza: "Room",
     scadeQuaderno: "The invitation expires: if you open it later, ask whoever sent it for a new link.",
     scadeTela: "The session is live: the invitation works as long as whoever invited you keeps the canvas open.",
   },
   mappa: {
     titolo: "A map of what's missing",
-    aperta: "A Fluera Ghost Map: what's understood, what's missing, and the links between concepts.",
-    oscurata: "A Fluera Ghost Map: the shape of what still needs studying. The titles are hidden.",
+    aperta: `A ${NOME_APP} Ghost Map: what's understood, what's missing, and the links between concepts.`,
+    oscurata: `A ${NOME_APP} Ghost Map: the shape of what still needs studying. The titles are hidden.`,
     fatta: ["Made with ", " — the learning canvas that studies you back."],
     rimossa: ["No longer available", "This map has been removed or is no longer public."],
   },
   rientro: {
     titolo: (concetto: string | null) => (concetto ? `“${concetto}” is waiting` : "Your review is waiting"),
     corpo: (concetto: boolean): string =>
-      concetto ? "This link reopens your notes on this concept, inside Fluera." : "This link reopens one of your notebooks inside Fluera.",
+      concetto ? `This link reopens your notes on this concept, inside ${NOME_APP}.` : `This link reopens one of your notebooks inside ${NOME_APP}.`,
     gia: "I already have the app",
-    scarica: "Get Fluera",
+    scarica: `Get ${NOME_APP}`,
     nota: "The review that counts happens here: closed-book, in your own handwriting.",
+  },
+  piani: {
+    nomi: { mentor: "Mentor", anywhere: "Anywhere", both: "Mentor and Anywhere" },
+    titolo: (app: string, piano: string | null) =>
+      piano ? `Start ${app} ${piano} on your phone` : `Subscribe to ${app} on your phone`,
+    corpo: "You subscribe in the app on your phone and pay through the store, like any app.",
+    apri: (app: string) => `Open ${app}`,
+    scaricaPlay: "Get it on Google Play",
+    scaricaApple: "Download on the App Store",
+    poi: "Then sign in with the same account you use on your computer: the computer unlocks by itself.",
   },
   oauth: {
     collega: "Connect your assistant",
-    vuole: (app: string) => `${app} wants to connect to Fluera`,
-    accedi: "To continue, sign in with the account you use on Fluera. No password needed: you sign in with Google or Apple, as in the app.",
-    accediBtn: "Sign in to Fluera",
-    password: "Fluera never receives your password: you sign in with the provider you chose.",
+    vuole: (app: string) => `${app} wants to connect to ${NOME_APP}`,
+    accedi: `To continue, sign in with the account you use on ${NOME_APP}. No password needed: you sign in with Google or Apple, as in the app.`,
+    accediBtn: `Sign in to ${NOME_APP}`,
+    password: `${NOME_APP} never receives your password: you sign in with the provider you chose.`,
     autorizzare: "Authorise?",
     potra: (app: string) => `${app} will be able to read your study status`,
     consegnato: ["Access will be handed to ", ". If you didn't start this connection, cancel."],
@@ -1342,7 +1526,7 @@ const TESTI_EN: Testi = {
       "the topics you're weakest on.",
     ],
     maiTitolo: "What it will never see:",
-    mai: "your notes, your handwriting, the recognised text, the images. And it can't write anything: the review that counts happens inside Fluera, closed-book.",
+    mai: `your notes, your handwriting, the recognised text, the images. And it can't write anything: the review that counts happens inside ${NOME_APP}, closed-book.`,
     autorizza: "Authorise",
     annulla: "Cancel",
     come: (email: string) =>
@@ -1359,10 +1543,10 @@ const TESTI_EN: Testi = {
     ora: ["Try again", "It couldn't be completed right now."],
     manca: ["One step missing", "First turn on “Connected AI assistant”"],
     mancaPerche: "The connection reads your study digest, and that digest is published only with your consent.",
-    mancaPassi: ["Open Fluera → Settings → Privacy → ", "Connected AI assistant", ", then try again from here."],
-    mancaIa: ["Fluera Mentor needed", "Connecting your assistant is part of Mentor"],
-    mancaIaPerche: "Connecting your assistant is part of Fluera's AI, Fluera Mentor, and Mentor isn't active on this account.",
-    mancaIaPassi: "Turn on Mentor in the Fluera app, then try again from here.",
+    mancaPassi: [`Open ${NOME_APP} → Settings → Privacy → `, "Connected AI assistant", ", then try again from here."],
+    mancaIa: [`${NOME_APP} Mentor needed`, "Connecting your assistant is part of Mentor"],
+    mancaIaPerche: `Connecting your assistant is part of ${NOME_APP}'s AI, ${NOME_APP} Mentor, and Mentor isn't active on this account.`,
+    mancaIaPassi: `Turn on Mentor in the ${NOME_APP} app, then try again from here.`,
   },
   categorie: {
     study: "Study",
@@ -1434,7 +1618,7 @@ function percorsoElenco(lingua: string, materia?: string | null, corso?: string 
 }
 
 export function urlElenco(lingua: string, materia?: string | null, corso?: string | null): string {
-  return `${SHARE}${percorsoElenco(lingua, materia, corso)}`;
+  return `${share()}${percorsoElenco(lingua, materia, corso)}`;
 }
 
 type EsitoRpc<T> = { ok: true; rows: T[] } | { ok: false; motivo: string };
@@ -1936,7 +2120,7 @@ function schedaSeme(u: Testi, r: SemeWeb, griglia: boolean, subito = false): str
   const eff = griglia && efficaciaPubblica() ? numero(r.efficacia_pct) : null;
   const voto = numero(r.voto_medio);
   const n = numero(r.concept_count);
-  return `<li><a class="scheda" href="${SHARE}/s/${esc(r.hash)}"${relSeNonIndicizzabile(r)}>${anteprima(r, subito, sopra, u)}<span class="testi"><h3 class="t"${attrContenuto(r, u)}>${esc(t)}</h3>${
+  return `<li><a class="scheda" href="${share()}/s/${esc(r.hash)}"${relSeNonIndicizzabile(r)}>${anteprima(r, subito, sopra, u)}<span class="testi"><h3 class="t"${attrContenuto(r, u)}>${esc(t)}</h3>${
     autore ? `<span class="autore">${pallino(autore)}${esc(autore)}</span>` : ""
   }${eff !== null ? `<span class="pillola">${ic("trending")}${u.ritenzione(Math.round(eff))}</span>` : ""}${
     voto !== null ? stelle(u, voto, numero(r.voti)) : ""
@@ -1950,7 +2134,7 @@ function schedaEvidenza(u: Testi, r: SemeWeb): string {
   const t = (r.title ?? "").trim() || u.senzaTitolo;
   const voto = numero(r.voto_medio);
   const autore = autoreMostrato(r);
-  return `<li><a class="scheda evid" href="${SHARE}/s/${esc(r.hash)}"${relSeNonIndicizzabile(r)}>${anteprima(r, false, fiducia(r, u), u)}<span class="testi"><span class="col"><h3 class="t"${attrContenuto(r, u)}>${esc(t)}</h3>${
+  return `<li><a class="scheda evid" href="${share()}/s/${esc(r.hash)}"${relSeNonIndicizzabile(r)}>${anteprima(r, false, fiducia(r, u), u)}<span class="testi"><span class="col"><h3 class="t"${attrContenuto(r, u)}>${esc(t)}</h3>${
     autore ? `<span class="autore">${pallino(autore, "p24")}${esc(autore)}</span>` : ""
   }${voto !== null ? stelle(u, voto, numero(r.voti)) : ""}${dopoIlTitolo([nomeFiducia(r, u)])}</span><span class="tondo" aria-hidden="true">${ic("arrow")}</span></span></a></li>`;
 }
@@ -1970,7 +2154,7 @@ function bannerEvidenza(u: Testi, r: SemeWeb): string {
   // «Selezionati dal team Fluera» resta anche su un pack di uno studente: è
   // vero (In evidenza lo sceglie il team), e l'autore sotto dice di chi è.
   const autore = autoreMostrato(r);
-  return `<div class="eroe"><a class="eroe-a" href="${SHARE}/s/${esc(r.hash)}"${relSeNonIndicizzabile(r)}><span class="e-testi"><span class="occhiello">${u.selezionati}</span><h3${attrContenuto(r, u)}>${esc(t)}</h3>${
+  return `<div class="eroe"><a class="eroe-a" href="${share()}/s/${esc(r.hash)}"${relSeNonIndicizzabile(r)}><span class="e-testi"><span class="occhiello">${u.selezionati}</span><h3${attrContenuto(r, u)}>${esc(t)}</h3>${
     autore
       ? `<span class="e-autore"><span class="e-pal" aria-hidden="true">${esc([...autore.replace(/^@/, "")][0]?.toUpperCase() ?? "?")}</span>${esc(autore)}</span>`
       : ""
@@ -2190,7 +2374,7 @@ const AIUTO_STRISCIA = `<script>${FOCUS_STRISCIA}</script>`;
 /// link nofollow) ma non nei dati strutturati che la descrivono a Google.
 const vociLd = (semi: SemeWeb[], offset: number) =>
   semi.flatMap((r, i) =>
-    r.web_indicizzabile === true ? [{ nome: titoloSeme(r.title), url: `${SHARE}/s/${r.hash}`, posizione: offset + i + 1 }] : []
+    r.web_indicizzabile === true ? [{ nome: titoloSeme(r.title), url: `${share()}/s/${r.hash}`, posizione: offset + i + 1 }] : []
   );
 
 function jsonLdElenco(
@@ -2211,7 +2395,7 @@ function jsonLdElenco(
         description: pagina.descrizione,
         url: pagina.url,
         inLanguage: pagina.lingua,
-        publisher: { "@type": "Organization", name: "Fluera", url: SITE },
+        publisher: { "@type": "Organization", name: NOME_APP, url: SITE },
         mainEntity: {
           "@type": "ItemList",
           itemListElement: voci.map((v) => ({ "@type": "ListItem", position: v.posizione, name: v.nome, url: v.url })),
@@ -2251,7 +2435,7 @@ function paginaWeb(p: {
   <title>${esc(p.titolo)}</title>
   <meta name="description" content="${esc(p.descrizione)}" />${p.self ? `\n  <link rel="canonical" href="${esc(p.self)}" />\n  <meta property="og:url" content="${esc(p.self)}" />` : ""}
   <meta property="og:type" content="website" />
-  <meta property="og:site_name" content="Fluera" />
+  <meta property="og:site_name" content="${NOME_APP}" />
   <meta property="og:title" content="${esc(p.titolo)}" />
   <meta property="og:description" content="${esc(p.descrizione)}" />
   <meta property="og:image" content="${esc(OG_FALLBACK)}" />
@@ -2350,7 +2534,7 @@ async function paginaIndice(lingua: string, pagina: number, ordine: Ordine): Pro
     return paginaWeb({
       lingua,
       hubs,
-      titolo: `${u.titoloIndice} · Fluera`,
+      titolo: `${u.titoloIndice} · ${NOME_APP}`,
       descrizione,
       self,
       siIndicizza: false,
@@ -2371,7 +2555,7 @@ async function paginaIndice(lingua: string, pagina: number, ordine: Ordine): Pro
   return paginaWeb({
     lingua,
     hubs,
-    titolo: `${u.titoloIndice}${pagina > 1 ? u.paginaN(pagina) : ""} · Fluera`,
+    titolo: `${u.titoloIndice}${pagina > 1 ? u.paginaN(pagina) : ""} · ${NOME_APP}`,
     descrizione,
     self: self2,
     // F4: l'indice va su Google quando almeno un suo elenco ci va — la stessa
@@ -2380,7 +2564,7 @@ async function paginaIndice(lingua: string, pagina: number, ordine: Ordine): Pro
     suIndice: true,
     jsonLd: ordine === "consigliati"
       ? jsonLdElenco(
-        [{ nome: "Fluera", url: SITE }, { nome: u.appunti, url: self }],
+        [{ nome: NOME_APP, url: SITE }, { nome: u.appunti, url: self }],
         { nome: u.titoloIndice, descrizione, url: self2, lingua },
         vociLd(semi, offset),
       )
@@ -2438,11 +2622,11 @@ async function paginaElenco(
   const base = urlElenco(lingua, materia, corso);
   const self = canonico(base, pagina, ordine);
   const h1 = nomeC ?? nomeM;
-  const titolo = `${nomeC ? `${nomeC} · ${u.appuntiDi(nomeM)}` : u.appuntiDi(nomeM)}${pagina > 1 ? u.paginaN(pagina) : ""} · Fluera`;
+  const titolo = `${nomeC ? `${nomeC} · ${u.appuntiDi(nomeM)}` : u.appuntiDi(nomeM)}${pagina > 1 ? u.paginaN(pagina) : ""} · ${NOME_APP}`;
   const descrizione = u.descElenco(nomeC ? `${nomeC} (${nomeM})` : nomeM);
 
   const briciole = [
-    { nome: "Fluera", url: SITE, rel: "" },
+    { nome: NOME_APP, url: SITE, rel: "" },
     // L'indice va su Google solo con un elenco indicizzabile (paginaIndice).
     { nome: u.appunti, url: urlElenco(lingua), rel: relElenco({ nofollow: !hubs.some((x) => x.web_indicizzabile === true) }) },
     ...(corso && !haMateria ? [] : [{ nome: nomeM, url: urlElenco(lingua, materia), rel: relHub(hubs, materia) }]),
@@ -2558,7 +2742,7 @@ async function paginaCerca(lingua: string, qRaw: string | null, materia: string 
   return paginaWeb({
     lingua,
     hubs,
-    titolo: `${n ? u.cercaTitolo(q) : ""}${u.cercaTemplate} · Fluera`,
+    titolo: `${n ? u.cercaTitolo(q) : ""}${u.cercaTemplate} · ${NOME_APP}`,
     descrizione: u.cercaDesc,
     self: null,
     siIndicizza: false, // la ricerca: mai su Google
@@ -2684,6 +2868,19 @@ function htmlPerDispositivo(body: string): Response {
   return r;
 }
 
+/// A delivery page whose URL carries something of ONE person: the invite of
+/// /collab/ (room id, or canvas id + token, forwarded into the page's «open in
+/// the app» link) and the canvas and concept of /r/. Never in a shared cache —
+/// html()'s s-maxage=120 kept the invite at the edge — and never in the
+/// Referer (security audit 2026-12-09, WEB-04). /p stays cacheable: its
+/// token lives in the fragment, which never reaches the server.
+function htmlPersonal(body: string): Response {
+  const r = htmlPerDispositivo(body);
+  r.headers.set("Cache-Control", "private, no-store");
+  r.headers.set("Referrer-Policy", "no-referrer");
+  return r;
+}
+
 const STILE_CONSEGNA = `
     .consegna{max-width:30rem;margin:0 auto;padding:clamp(32px,9vw,72px) 0 8px;text-align:center}
     .consegna.larga{max-width:56rem}
@@ -2715,7 +2912,7 @@ const STILE_CONSEGNA = `
 /// La testata senza «Catalogo» né «Entra nella beta»: nel collegamento di un
 /// assistente un invito a esplorare il sito è una distrazione.
 const testataMarchio = (u: Testi) =>
-  `<header class="testata"><div class="in"><a class="marchio" href="${u.sito}" aria-label="Fluera"><b aria-hidden="true">Flu</b><i aria-hidden="true">era</i></a></div></header>`;
+  `<header class="testata"><div class="in"><a class="marchio" href="${u.sito}" aria-label="${NOME_APP}"><b aria-hidden="true">${NOME_PRIMA}</b><i aria-hidden="true">${NOME_SECONDA}</i></a></div></header>`;
 
 /// La cornice di ogni pagina di consegna: testata, una colonna, piede.
 function paginaConsegna(u: Testi, o: {
@@ -2738,7 +2935,7 @@ function paginaConsegna(u: Testi, o: {
   const og = o.og
     ? `
   <meta property="og:type" content="${o.og.tipo}" />
-  <meta property="og:site_name" content="Fluera" />${o.self ? `\n  <meta property="og:url" content="${esc(o.self)}" />` : ""}
+  <meta property="og:site_name" content="${NOME_APP}" />${o.self ? `\n  <meta property="og:url" content="${esc(o.self)}" />` : ""}
   <meta property="og:title" content="${esc(o.og.titolo)}" />
   <meta property="og:description" content="${esc(o.descrizione)}" />
   <meta property="og:image" content="${esc(o.og.immagine)}" />${
@@ -2756,7 +2953,7 @@ function paginaConsegna(u: Testi, o: {
   <meta name="viewport" content="width=device-width, initial-scale=1" />${ICONE_SITO}${
     o.noindex === false ? "" : `\n  <meta name="robots" content="noindex" />`
   }${o.noReferrer ? `\n  <meta name="referrer" content="no-referrer" />` : ""}
-  <title>${esc(o.titolo)} · Fluera</title>
+  <title>${esc(o.titolo)} · ${NOME_APP}</title>
   <meta name="description" content="${esc(o.descrizione)}" />${o.self ? `\n  <link rel="canonical" href="${esc(o.self)}" />` : ""}${og}${
     testaWeb(STILE_CONSEGNA)
   }
@@ -2773,7 +2970,7 @@ function paginaConsegna(u: Testi, o: {
 /// discreto in fondo. Niente noindex: /c/ è in Disallow, e un noindex che il
 /// crawler non può leggere non cambierebbe niente.
 function renderGhostPage(row: GhostShareRow, hash: string, u: Testi): string {
-  const self = `https://share.fluera.dev/c/${hash}`;
+  const self = `${share()}/c/${hash}`;
   const img = row.og_path ? ghostUrl(row.og_path) : OG_FALLBACK;
   const full = row.png_path ? ghostUrl(row.png_path) : img;
   const t = u.mappa;
@@ -2788,7 +2985,7 @@ function renderGhostPage(row: GhostShareRow, hash: string, u: Testi): string {
     corpo: `<img class="mappa" src="${esc(full)}" alt="${esc(t.titolo)}" loading="eager" />
     <h1>${esc(t.titolo)}</h1>
     <p>${esc(desc)}</p>
-    <p class="nota">${esc(t.fatta[0])}<a href="${u.sito}">Fluera</a>${esc(t.fatta[1])}</p>`,
+    <p class="nota">${esc(t.fatta[0])}<a href="${u.sito}">${NOME_APP}</a>${esc(t.fatta[1])}</p>`,
   });
 }
 
@@ -2860,8 +3057,8 @@ function renderPrivateSeedPage(
   u: Testi,
 ): string {
   const t = u.privata;
-  const self = "https://share.fluera.dev/p";
-  const og = `https://share.fluera.dev/p/og.png${u.lingua === "it" ? "" : `?lingua=${u.lingua}`}`;
+  const self = `${share()}/p`;
+  const og = `${share()}/p/og.png${u.lingua === "it" ? "" : `?lingua=${u.lingua}`}`;
   return paginaConsegna(u, {
     titolo: t.titolo,
     descrizione: t.desc,
@@ -2920,7 +3117,7 @@ function renderCollabPage(
   u: Testi,
 ): string {
   const t = u.invito;
-  const self = `https://share.fluera.dev/collab/${roomId}`;
+  const self = `${share()}/collab/${roomId}`;
   const isCanvasInvite = inviteQuery.length > 0;
   const desc = isCanvasInvite ? t.quaderno : t.tela;
   const appUrl = `fluera://collab/${roomId}${isCanvasInvite ? `?${inviteQuery}` : ""}`;
@@ -2960,6 +3157,74 @@ function renderRientro(u: Testi, concetto: string | null, storeUrl: string, appH
   });
 }
 
+// ── /plans (queue 230): helpers ──────────────────────────────────────────────
+
+/// A plan only from the closed list; anything else (absent, «MENTOR», a
+/// script, a long string) is null — the page works without one.
+export function pianoDi(raw: string | null): Piano | null {
+  return (PIANI as readonly string[]).includes(raw ?? "") ? raw as Piano : null;
+}
+
+/// The store this device should get, as /r/ chooses it: Play only once
+/// ANDROID_STORE_LIVE is "true" (before, Play answers 404), the App Store only
+/// with a published APPLE_APP_ID, otherwise the beta page in the page's language.
+function storeDelDispositivo(u: Testi, piattaforma: "ios" | "android" | "other"): string {
+  const androidLive = (Deno.env.get("ANDROID_STORE_LIVE") ?? "") === "true";
+  return piattaforma === "android" && androidLive
+    ? `https://play.google.com/store/apps/details?id=${BUNDLE_ID}`
+    : piattaforma === "ios" && APPLE_APP_ID
+    ? `https://apps.apple.com/app/id${APPLE_APP_ID}`
+    : u.beta;
+}
+
+/// «Open the app» for this device. Android: an intent, so ONE tap opens the
+/// app when it is installed and the store when it is not. Elsewhere the
+/// custom scheme. The query is rebuilt from the closed list, never copied.
+export function appDeiPiani(piano: Piano | null, piattaforma: "ios" | "android" | "other", store: string): string {
+  const q = piano ? `?plan=${piano}` : "";
+  return piattaforma === "android"
+    ? `intent://plans${q}#Intent;scheme=fluera;package=${BUNDLE_ID};S.browser_fallback_url=${encodeURIComponent(store)};end`
+    : `fluera://plans${q}`;
+}
+
+/// The measure of /plans: ONE structured line in the server log, no IP, no
+/// user-agent, no id — only the event, the plan of the list, the platform
+/// class and (for a tap) which button. Counted from the Deno Deploy logs.
+function misuraPiani(riga: { evento: string; piano: string; piattaforma: string; tasto?: string }): void {
+  console.log(JSON.stringify(riga));
+}
+
+function renderPiani(u: Testi, piano: Piano | null, storeUrl: string): string {
+  const t = u.piani;
+  const nome = piano ? t.nomi[piano] : null;
+  // The store button says the store only when it IS the store: before Play
+  // opens it lands on the beta page, and says so.
+  const scarica = storeUrl.startsWith("https://play.google.com/")
+    ? t.scaricaPlay
+    : storeUrl.startsWith("https://apps.apple.com/")
+    ? t.scaricaApple
+    : u.entraBeta;
+  const vai = (tasto: "app" | "store") => {
+    const q = new URLSearchParams({ to: tasto });
+    if (piano) q.set("plan", piano);
+    q.set("lingua", u.lingua);
+    return `${share()}/plans/vai?${q.toString()}`;
+  };
+  return paginaConsegna(u, {
+    titolo: t.titolo(NOME_APP, nome),
+    descrizione: t.corpo,
+    noReferrer: true,
+    corpo: `<span class="cerchio">${ic("premium")}</span>
+    <h1>${esc(t.titolo(NOME_APP, nome))}</h1>
+    <p>${esc(t.corpo)}</p>
+    <div class="cta">
+      <a class="btn primary" href="${esc(vai("store"))}">${esc(scarica)}</a>
+      <a class="btn ghost" href="${esc(vai("app"))}">${esc(t.apri(NOME_APP))}</a>
+    </div>
+    <p class="nota">${esc(t.poi)}</p>`,
+  });
+}
+
 // ── sitemap ──────────────────────────────────────────────────────────────────
 // Semi ed elenchi da list_web_sitemap (213): la stessa regola delle pagine,
 // letta con la chiave ANON. Un guasto non deve mai restituire una sitemap
@@ -2992,7 +3257,7 @@ async function sitemapResponse(): Promise<Response> {
         const prima = indici.get(hub[1]);
         indici.set(hub[1], prima === undefined || (lm && (!prima || lm > prima)) ? lm : prima);
       } else if (r.tipo === "seme" && RE_PATH_SEME.test(r.path)) {
-        voci.push({ loc: `${SHARE}${r.path}`, lastmod: lm });
+        voci.push({ loc: `${share()}${r.path}`, lastmod: lm });
       }
     }
     const tutte = [...[...indici].map(([l, lm]) => ({ loc: urlElenco(l), lastmod: lm })), ...voci];
@@ -3218,13 +3483,13 @@ function ombraOg(x: number, y: number, w: number, h: number, r: number): string 
   return s;
 }
 
-/// Il marchio della testata in SVG: «Flu» in Sora Bold, «era» in Playfair
-/// Display SemiBold corsivo (il nome di famiglia di quel file è «Playfair
+/// Il marchio della testata in SVG: la prima metà del nome in Sora Bold, la
+/// seconda in Playfair Display SemiBold corsivo (il nome di famiglia di quel file è «Playfair
 /// Display SemiBold»: con «Playfair Display» resvg ripiega sul sans).
 function marchioOg(x: number, y: number, px: number, ancora: "start" | "middle" = "start"): string {
   return `<text x="${x}" y="${y}" font-size="${px}" fill="${OG_INCHIOSTRO}" text-anchor="${ancora}">` +
-    `<tspan font-family="Sora" font-weight="700" letter-spacing="${(px * 0.052).toFixed(2)}">Flu</tspan>` +
-    `<tspan font-family="Playfair Display SemiBold" font-style="italic" font-weight="600" letter-spacing="${(px * 0.026).toFixed(2)}">era</tspan></text>`;
+    `<tspan font-family="Sora" font-weight="700" letter-spacing="${(px * 0.052).toFixed(2)}">${NOME_PRIMA}</tspan>` +
+    `<tspan font-family="Playfair Display SemiBold" font-style="italic" font-weight="600" letter-spacing="${(px * 0.026).toFixed(2)}">${NOME_SECONDA}</tspan></text>`;
 }
 
 /// L'SVG della card, fuori da resvg perché il cancello lo possa leggere senza
@@ -3547,8 +3812,8 @@ function collegamentiSeme(rowHash: string, ref: string, u: Testi) {
   const iosUrl = APPLE_APP_ID ? `https://apps.apple.com/app/id${APPLE_APP_ID}#${iosFrag}` : null;
   const refQ = ref ? `?ref=${encodeURIComponent(ref)}` : "";
   // Il link che l'app riceve: porta il ref, perché l'attribuzione è sua.
-  const appLink = `https://share.fluera.dev/s/${rowHash}${refQ}`;
-  const androidIntent = `intent://share.fluera.dev/s/${rowHash}${refQ}#Intent;scheme=https;package=${BUNDLE_ID};S.browser_fallback_url=${
+  const appLink = `${SHARE_DELLE_APP}/s/${rowHash}${refQ}`;
+  const androidIntent = `intent://${new URL(SHARE_DELLE_APP).host}/s/${rowHash}${refQ}#Intent;scheme=https;package=${BUNDLE_ID};S.browser_fallback_url=${
     encodeURIComponent(playUrl ?? u.beta)
   };end`;
   // 🖥️ Da computer (29/09): lo schema custom, che l'app desktop registra
@@ -3619,13 +3884,13 @@ function ogImmagine(row: SeedRow): { url: string; dimensioni: boolean } {
   if (row.og_path?.startsWith("official/")) {
     return { url: publicUrl(row.og_path), dimensioni: false };
   }
-  return { url: `https://share.fluera.dev/s/${row.hash}/og.png`, dimensioni: true };
+  return { url: `${share()}/s/${row.hash}/og.png`, dimensioni: true };
 }
 
 /// 🔞 La pagina di un seme NON general: risolve (un link non deve morire, 070)
 /// ma non porta titolo, descrizione, immagine, autore né og specifici.
 function renderPaginaRiservata(row: SeedRow, ref: string): string {
-  const self = `https://share.fluera.dev/s/${row.hash}`;
+  const self = `${share()}/s/${row.hash}`;
   const u = testiDi(linguaDi(row.locale));
   const l = collegamentiSeme(row.hash, ref, u);
   const [title, desc, invito] = u.riservata;
@@ -3635,17 +3900,17 @@ function renderPaginaRiservata(row: SeedRow, ref: string): string {
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />${ICONE_SITO}
   <meta name="robots" content="noindex" />
-  <title>${esc(title)} · Fluera</title>
+  <title>${esc(title)} · ${NOME_APP}</title>
   <meta name="description" content="${esc(desc)}" />
   <link rel="canonical" href="${esc(self)}" />
   <meta property="og:type" content="website" />
-  <meta property="og:site_name" content="Fluera" />
+  <meta property="og:site_name" content="${NOME_APP}" />
   <meta property="og:url" content="${esc(self)}" />
-  <meta property="og:title" content="Fluera" />
+  <meta property="og:title" content="${NOME_APP}" />
   <meta property="og:description" content="${esc(desc)}" />
   <meta property="og:image" content="${esc(OG_FALLBACK)}" />
   <meta name="twitter:card" content="summary_large_image" />
-  <meta name="twitter:title" content="Fluera" />
+  <meta name="twitter:title" content="${NOME_APP}" />
   <meta name="twitter:description" content="${esc(desc)}" />
   <meta name="twitter:image" content="${esc(OG_FALLBACK)}" />${metaAppleItunes(l.appLink)}${testaWeb(`
     .riservata{max-width:30rem;padding-top:clamp(24px,8vw,72px)}
@@ -3726,7 +3991,7 @@ function jsonLdSeme(
         // sito ma sotto la sua soglia (nofollow) non entra nei dati
         // strutturati. Un corso indicizzabile ha la materia indicizzabile (i
         // suoi pack stanno anche lì), quindi resta un percorso senza buchi.
-        itemListElement: [{ nome: "Fluera", url: SITE }, ...d.briciole.filter((b) => !b.nofollow), { nome: d.title, url: d.self }]
+        itemListElement: [{ nome: NOME_APP, url: SITE }, ...d.briciole.filter((b) => !b.nofollow), { nome: d.title, url: d.self }]
           .map((b, i) => ({ "@type": "ListItem", position: i + 1, name: b.nome, item: b.url })),
       },
       {
@@ -3739,7 +4004,7 @@ function jsonLdSeme(
         inLanguage: linguaContenuto(row) ?? uiDi(linguaDi(row.locale)),
         url: d.self,
         isAccessibleForFree: (row.price_cents ?? 0) === 0,
-        publisher: { "@type": "Organization", name: "Fluera", url: SITE },
+        publisher: { "@type": "Organization", name: NOME_APP, url: SITE },
         // F4: il pack di uno studente dice di chi è, col codice pseudonimo che
         // la pagina mostra (Creator Terms 2.5): Fluera lo pubblica, non lo firma.
         ...(row.is_official !== true && autoreMostrato(row)
@@ -3790,7 +4055,7 @@ function renderPage(
   // condivisione creava per Google una pagina diversa; ora vive solo nei link
   // verso l'app e gli store (collegamentiSeme) e nell'app-argument.
   const hash = row.hash;
-  const self = `https://share.fluera.dev/s/${hash}`;
+  const self = `${share()}/s/${hash}`;
   const siIndicizza = indicizzabile(row);
   // F4: un pack VISIBILE è nel catalogo del sito (link interni, scheda, voto)
   // anche se Google non lo prende; indicizzabile ⇒ visibile.
@@ -3926,11 +4191,11 @@ function renderPage(
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />${ICONE_SITO}${siIndicizza ? "" : `\n  <meta name="robots" content="noindex" />`}
-  <title>${esc(title)}${dove ? ` · ${esc(dove)}` : ""} · Fluera</title>
+  <title>${esc(title)}${dove ? ` · ${esc(dove)}` : ""} · ${NOME_APP}</title>
   <meta name="description" content="${esc(ogDescription)}" />
   <link rel="canonical" href="${esc(self)}" />
   <meta property="og:type" content="article" />
-  <meta property="og:site_name" content="Fluera" />
+  <meta property="og:site_name" content="${NOME_APP}" />
   <meta property="og:url" content="${esc(self)}" />
   <meta property="og:title" content="${esc(ogTitle)}" />
   <meta property="og:description" content="${esc(ogDescription)}" />
@@ -4287,7 +4552,7 @@ function testaWeb(css: string): string {
 /// Marchio e beta portano a fluera.dev nella lingua della pagina (I18N-03):
 /// prima portavano tutti alle pagine inglesi, e /beta costava anche un 301.
 function testata(u: Testi, indice = urlElenco("it"), suIndice = false, catalogoNofollow = false): string {
-  return `<header class="testata"><div class="in"><a class="marchio" href="${u.sito}" aria-label="Fluera"><b aria-hidden="true">Flu</b><i aria-hidden="true">era</i></a><nav class="testata-nav" aria-label="${u.sezioni}"><a class="sez" href="${
+  return `<header class="testata"><div class="in"><a class="marchio" href="${u.sito}" aria-label="${NOME_APP}"><b aria-hidden="true">${NOME_PRIMA}</b><i aria-hidden="true">${NOME_SECONDA}</i></a><nav class="testata-nav" aria-label="${u.sezioni}"><a class="sez" href="${
     esc(indice)
   }"${suIndice ? ` aria-current="page"` : ""}${relElenco({ nofollow: catalogoNofollow })}>${u.catalogo}</a><a class="btn-beta" href="${u.beta}">${u.entraBeta}</a></nav></div></header>`;
 }
@@ -4302,15 +4567,15 @@ function piede(u: Testi, hash?: string): string {
   <div class="piede-riga"><a href="${u.sito}">${u.cheCos}</a>${
     hash ? `<a href="${urlSegnala(u, hash)}">${u.segnalaContenuto}</a>` : ""
   }</div>
-  <nav class="piede-riga" aria-label="${u.infoLegali}"><a href="${u.privacy}">${u.privacyNome}</a><a href="${u.termini}">${u.terminiNome}</a><a href="mailto:support@fluera.dev">${u.contatti}</a></nav>
-  <p class="titolare">© ${new Date().getUTCFullYear()} Fluera · ${u.titolare}</p>
+  <nav class="piede-riga" aria-label="${u.infoLegali}"><a href="${u.privacy}">${u.privacyNome}</a><a href="${u.termini}">${u.terminiNome}</a><a href="mailto:${MAIL_SUPPORT}">${u.contatti}</a></nav>
+  <p class="titolare">© ${new Date().getUTCFullYear()} ${NOME_APP} · ${u.titolare}</p>
 </div></footer>`;
 }
 
 /// Il modulo Segnala di un pack, nella lingua della pagina da cui si parte.
 /// L'italiano è la lingua del modulo senza parametro.
 const urlSegnala = (u: Testi, hash: string) =>
-  `https://share.fluera.dev/report?hash=${esc(hash)}${u.lingua === "it" ? "" : `&amp;lingua=${u.lingua}`}`;
+  `${share()}/report?hash=${esc(hash)}${u.lingua === "it" ? "" : `&amp;lingua=${u.lingua}`}`;
 
 /// 404, 410, 500 e 503 delle pagine /s/ e degli elenchi, come gli stati vuoti
 /// dell'app. Le altre rotte (OAuth, /c…) restano su statusPage; /report ha
@@ -4332,7 +4597,7 @@ function paginaStato(
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />${ICONE_SITO}
   <meta name="robots" content="noindex" />
-  <title>${esc(headline)} · Fluera</title>${testaWeb("")}
+  <title>${esc(headline)} · ${NOME_APP}</title>${testaWeb("")}
 </head>
 <body>
   ${spriteIcone(dentro)}${dentro}
@@ -4426,6 +4691,14 @@ const SEGNALA_TESTI = {
     errBuonaFede: "Per inviare la segnalazione serve la dichiarazione di buona fede in fondo al modulo.",
     errServer: ["Errore", "Il server non è configurato. Riprova più tardi."],
     errInvio: ["Invio non riuscito", "C'è stato un problema tecnico e la segnalazione non è arrivata. Riprova fra poco."],
+    tettoContenuto: [
+      "Contenuto già segnalato",
+      `Questo contenuto ha ricevuto molte segnalazioni nelle ultime 24 ore e sono già nella coda della moderazione. Se hai elementi nuovi, scrivi a ${MAIL_LORENCO} con il link del contenuto: vale come segnalazione.`,
+    ],
+    tettoGiorno: [
+      "Modulo pieno per oggi",
+      `Oggi il modulo ha ricevuto troppe segnalazioni e per qualche ora non ne accetta altre. Scrivi a ${MAIL_LORENCO} con il link del contenuto e il motivo: vale come segnalazione.`,
+    ],
   },
   en: {
     titolo: "Report content",
@@ -4469,6 +4742,14 @@ const SEGNALA_TESTI = {
     errBuonaFede: "To send the report, tick the good-faith declaration at the end of the form.",
     errServer: ["Error", "The server is not configured. Please try again later."],
     errInvio: ["Sending failed", "A technical problem stopped the report from arriving. Please try again shortly."],
+    tettoContenuto: [
+      "Content already reported",
+      `This content has received many reports in the last 24 hours and they are already in the moderation queue. If you have new information, write to ${MAIL_LORENCO} with the link to the content: it counts as a report.`,
+    ],
+    tettoGiorno: [
+      "The form is full for today",
+      `The form has received too many reports today and won't accept more for a few hours. Write to ${MAIL_LORENCO} with the link to the content and the reason: it counts as a report.`,
+    ],
   },
 } satisfies Record<Ui, Record<string, string | string[]>>;
 
@@ -4521,10 +4802,108 @@ function reportRateLimited(ip: string): boolean {
   return recent.length > REPORT_RL_MAX;
 }
 
+// 🔒 2026-12-10 (audit AI-03 = WEB-05) — la chiave dei tetti per indirizzo
+// (/report, clic referral, /mcp, /oauth/register, /oauth/token).
+//
+// Prima era la PRIMA voce di X-Forwarded-For: quella la scrive il client, e
+// cambiandola a ogni richiesta nessun tetto fermava nessuno (la prova
+// dell'audit: 40 segnalazioni depositate su 40). Ora:
+//   1. la voce PUBBLICA più a destra di X-Forwarded-For. Ogni proxy AGGIUNGE
+//      in fondo l'indirizzo da cui ha ricevuto la richiesta: le voci a destra
+//      le scrive l'infrastruttura, quelle a sinistra chiunque. Le reti private,
+//      il loopback e i link-local si saltano (sono i nostri hop interni);
+//   2. senza una voce pubblica, l'indirizzo della connessione (remoteAddr di
+//      Deno.serve), se è pubblico;
+//   3. poi X-Real-IP, poi "unknown".
+// L'ordine è una scelta: la documentazione del nuovo Deno Deploy non dice né
+// che cosa c'è in remoteAddr né che cosa fa di X-Forwarded-For, e le
+// segnalazioni pubbliche (deno/fresh, nitro) vedono in remoteAddr il proxy
+// (loopback o 34.120.x.x, Google) e il client in X-Forwarded-For. Con la
+// connessione per prima, se il proxy fosse pubblico la chiave sarebbe UNA per
+// tutti e il primo spammer chiuderebbe /report e /mcp al mondo intero; con la
+// voce di destra per prima, il caso peggiore (un bordo che inoltra
+// X-Forwarded-For senza toccarlo) è falsificabile come prima, non peggio.
+// Dopo la pubblicazione si misura: 8 POST a /report con un hash NON valido (il
+// tetto viene prima della validazione: niente righe) e X-Forwarded-For
+// inventato che cambia a ogni invio. 400×6 poi 429 = la voce di destra è del
+// bordo; 400×8 = il bordo inoltra quella del client. Subito dopo, un POST da
+// un'altra rete: 429 = la chiave è una per tutti.
+// Gli IPv6 contano per /64 (una casa, un ufficio: gli ultimi 64 bit si
+// cambiano gratis) e un IPv4 dentro un IPv6 (::ffff:a.b.c.d) è l'IPv4.
 function clientIp(req: Request): string {
-  const xff = req.headers.get("x-forwarded-for") ?? "";
-  const first = xff.split(",")[0].trim();
-  return first || req.headers.get("x-real-ip") || "unknown";
+  const voci = (req.headers.get("x-forwarded-for") ?? "").split(",");
+  for (let i = voci.length - 1; i >= 0; i--) {
+    const k = chiaveIndirizzo(voci[i]);
+    if (k) return k;
+  }
+  const conn = _connessione.get(req);
+  return (conn && chiaveIndirizzo(conn)) || chiaveIndirizzo(req.headers.get("x-real-ip") ?? "") || "unknown";
+}
+
+/// La chiave di un indirizzo PUBBLICO; null per ciò che non è un indirizzo,
+/// o è privato, loopback, link-local, multicast o riservato.
+function chiaveIndirizzo(grezzo: string): string | null {
+  let s = grezzo.trim().toLowerCase();
+  const tra = s.match(/^\[([^\]]+)\](?::\d+)?$/); // [v6] o [v6]:porta
+  if (tra) s = tra[1];
+  else if (/^[\d.]+:\d+$/.test(s)) s = s.slice(0, s.lastIndexOf(":")); // v4:porta
+  s = s.replace(/%.*$/, ""); // la zona di un link-local (fe80::1%eth0)
+  const v4 = ottetti(s);
+  if (v4) return ipv4Interno(v4) ? null : v4.join(".");
+  const v6 = gruppiIpv6(s);
+  if (!v6) return null;
+  if (v6.slice(0, 5).every((g) => g === 0) && v6[5] === 0xffff) {
+    const m = [v6[6] >> 8, v6[6] & 255, v6[7] >> 8, v6[7] & 255];
+    return ipv4Interno(m) ? null : m.join(".");
+  }
+  const tutti0 = v6.every((g) => g === 0);
+  const loopback = v6.slice(0, 7).every((g) => g === 0) && v6[7] === 1;
+  if (tutti0 || loopback || (v6[0] & 0xffc0) === 0xfe80 || (v6[0] & 0xfe00) === 0xfc00 || (v6[0] & 0xff00) === 0xff00) {
+    return null;
+  }
+  return `${v6.slice(0, 4).map((g) => g.toString(16)).join(":")}::/64`;
+}
+
+function ottetti(s: string): number[] | null {
+  const m = s.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
+  if (!m) return null;
+  const o = m.slice(1).map(Number);
+  return o.every((x) => x <= 255) ? o : null;
+}
+
+/// 0/8, 10/8, 100.64/10 (CGNAT dei proxy), 127/8, 169.254/16, 172.16/12,
+/// 192.168/16 e da 224 in su (multicast e riservati). I blocchi TEST-NET sono
+/// pubblici per questa regola: le prove li usano come client veri.
+function ipv4Interno([a, b]: number[]): boolean {
+  return a === 0 || a === 10 || a === 127 || a >= 224 || (a === 100 && b >= 64 && b <= 127) ||
+    (a === 169 && b === 254) || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168);
+}
+
+/// Gli otto gruppi di un IPv6 (anche con «::» e con un IPv4 in coda).
+function gruppiIpv6(s: string): number[] | null {
+  if (s.length > 45 || !/^[0-9a-f:.]+$/.test(s) || !s.includes(":")) return null;
+  const parti = s.split("::");
+  if (parti.length > 2) return null;
+  const gruppi = (x: string, ultima: boolean): number[] | null => {
+    if (x === "") return [];
+    const pezzi = x.split(":");
+    const out: number[] = [];
+    for (let i = 0; i < pezzi.length; i++) {
+      if (ultima && i === pezzi.length - 1 && pezzi[i].includes(".")) {
+        const o = ottetti(pezzi[i]);
+        if (!o) return null;
+        out.push((o[0] << 8) | o[1], (o[2] << 8) | o[3]);
+      } else if (/^[0-9a-f]{1,4}$/.test(pezzi[i])) out.push(parseInt(pezzi[i], 16));
+      else return null;
+    }
+    return out;
+  };
+  const testa = gruppi(parti[0], parti.length === 1);
+  const coda = parti.length === 2 ? gruppi(parti[1], true) : [];
+  if (!testa || !coda) return null;
+  if (parti.length === 1) return testa.length === 8 ? testa : null;
+  const zeri = 8 - testa.length - coda.length;
+  return zeri >= 1 ? [...testa, ...Array<number>(zeri).fill(0), ...coda] : null;
 }
 
 /// Every /report response. Never cached: after a POST the page carries back the
@@ -4537,10 +4916,8 @@ function htmlSegnala(status: number, body: string): Response {
     headers: {
       "Content-Type": "text/html; charset=utf-8",
       "Cache-Control": "no-store",
-      "Content-Security-Policy": "frame-ancestors 'none'",
-      "X-Frame-Options": "DENY",
       "Referrer-Policy": "no-referrer",
-      "X-Content-Type-Options": "nosniff",
+      ...htmlDefenceHeaders(),
     },
   });
 }
@@ -4598,6 +4975,14 @@ async function handleReportPost(req: Request): Promise<Response> {
     return htmlSegnala(500, paginaSegnalaMessaggio(ui, t.errServer[0], t.errServer[1], hash));
   }
   const id = await fileTakedownNotice(hash, v);
+  // I due tetti del database (migrazione «le segnalazioni dal sito e i client
+  // OAuth hanno un tetto»): chi segnala legge dove scrivere, non un guasto.
+  if (id === "tetto_contenuto") {
+    return htmlSegnala(429, paginaSegnalaMessaggio(ui, t.tettoContenuto[0], t.tettoContenuto[1], hash));
+  }
+  if (id === "tetto_giorno") {
+    return htmlSegnala(429, paginaSegnalaMessaggio(ui, t.tettoGiorno[0], t.tettoGiorno[1], hash));
+  }
   if (id === null) {
     return htmlSegnala(502, paginaSegnalaMessaggio(ui, t.errInvio[0], t.errInvio[1], hash));
   }
@@ -4617,8 +5002,12 @@ async function handleReportPost(req: Request): Promise<Response> {
 // The anonymous POST touches the DB ONLY through this validated service-role
 // RPC. Mirrors fetchTemplate's raw-REST style (this function deliberately avoids
 // the supabase-js dependency): a POST to /rest/v1/rpc/<fn> IS an rpc() call.
-// Returns the notice id (the reporter's receipt number), null on failure.
-async function fileTakedownNotice(hash: string, v: ValoriSegnala): Promise<number | null> {
+// Returns the notice id (the reporter's receipt number), null on failure, or
+// which of the two database caps said no (PT429 → HTTP 429).
+async function fileTakedownNotice(
+  hash: string,
+  v: ValoriSegnala,
+): Promise<number | "tetto_contenuto" | "tetto_giorno" | null> {
   try {
     const resp = await fetch(`${SUPABASE_URL}/rest/v1/rpc/file_takedown_notice`, {
       method: "POST",
@@ -4642,7 +5031,16 @@ async function fileTakedownNotice(hash: string, v: ValoriSegnala): Promise<numbe
     });
     if (!resp.ok) {
       // The body is PostgREST's error (code, message), never the notice.
-      console.error(`file_takedown_notice: HTTP ${resp.status} ${(await resp.text()).slice(0, 300)}`);
+      const errore = (await resp.text()).slice(0, 300);
+      if (resp.status === 429 && errore.includes("segnalazioni_dal_sito_tetto_contenuto")) {
+        console.warn(`file_takedown_notice: tetto per contenuto (${hash})`);
+        return "tetto_contenuto";
+      }
+      if (resp.status === 429 && errore.includes("segnalazioni_dal_sito_tetto_giornaliero")) {
+        console.warn("file_takedown_notice: tetto giornaliero del modulo");
+        return "tetto_giorno";
+      }
+      console.error(`file_takedown_notice: HTTP ${resp.status} ${errore}`);
       return null;
     }
     const id = await resp.json();
@@ -4685,7 +5083,7 @@ function paginaSegnala(ui: Ui, titolo: string, dentro: string): string {
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />${ICONE_SITO}
   <meta name="robots" content="noindex" />
-  <title>${esc(titolo)} · Fluera</title>${testaWeb(STILE_SEGNALA)}
+  <title>${esc(titolo)} · ${NOME_APP}</title>${testaWeb(STILE_SEGNALA)}
 </head>
 <body>
   ${spriteIcone(corpo)}${corpo}
@@ -4710,7 +5108,7 @@ function reportSenzaContenuto(ui: Ui): string {
     t.titolo,
     `<h1>${esc(t.titolo)}</h1>
     <p class="lead">${esc(t.senzaContenuto)}</p>
-    <p class="nota">${esc(t.scrivi)} <a href="mailto:lorenco@fluera.dev">lorenco@fluera.dev</a>${esc(t.scriviDopo)}</p>
+    <p class="nota">${esc(t.scrivi)} <a href="mailto:${MAIL_LORENCO}">${MAIL_LORENCO}</a>${esc(t.scriviDopo)}</p>
     <div class="azioni"><a class="btn ghost" href="${esc(urlElenco("it"))}">${TESTI[ui].tuttiTemplate}</a></div>`,
   );
 }
@@ -4725,7 +5123,7 @@ function reportRicevuta(ui: Ui, hash: string, numero: string, conEmail: boolean)
     `<h1>${esc(t.ricevuta)}</h1>
     <p class="numero">${esc(t.numero)} ${esc(numero)}</p>
     <p class="lead">${esc(t.esaminiamo)} ${esc(conEmail ? t.conEmail : t.senzaEmail)}</p>
-    <p class="nota">${esc(t.seScrivi)} <a href="mailto:lorenco@fluera.dev">lorenco@fluera.dev</a> ${esc(t.indicaNumero)}</p>
+    <p class="nota">${esc(t.seScrivi)} <a href="mailto:${MAIL_LORENCO}">${MAIL_LORENCO}</a> ${esc(t.indicaNumero)}</p>
     <div class="azioni"><a class="btn ghost" href="s/${esc(hash)}">${esc(t.tornaContenuto)}</a></div>`,
   );
 }
@@ -4767,11 +5165,11 @@ function reportForm(ui: Ui, hash: string, error?: string, v: ValoriSegnala = SEG
       <label for="email">${esc(t.email)} <span class="fac">${esc(t.emailFac)}</span></label>
       <input id="email" name="email" type="email" maxlength="320" autocomplete="email" value="${esc(v.email)}" aria-describedby="email-aiuto" />
       <p class="aiuto" id="email-aiuto">${esc(t.emailAiuto)}</p>
-      <p class="informativa">${esc(t.informativa)} <a href="mailto:lorenco@fluera.dev">lorenco@fluera.dev</a>. <a href="${TESTI[ui].privacy}">${esc(t.informativaLink)}</a>.</p>
+      <p class="informativa">${esc(t.informativa)} <a href="mailto:${MAIL_LORENCO}">${MAIL_LORENCO}</a>. <a href="${TESTI[ui].privacy}">${esc(t.informativaLink)}</a>.</p>
       <label class="dichiara"><input type="checkbox" name="good_faith" value="1" required${v.goodFaith ? " checked" : ""} /><span>${esc(t.buonaFede)}</span></label>
       <button class="btn primary invia" type="submit">${esc(t.invia)}</button>
     </form>
-    <p class="nota">${esc(t.scrivi)} <a href="mailto:lorenco@fluera.dev">lorenco@fluera.dev</a>${esc(t.scriviDopo)}</p>`,
+    <p class="nota">${esc(t.scrivi)} <a href="mailto:${MAIL_LORENCO}">${MAIL_LORENCO}</a>${esc(t.scriviDopo)}</p>`,
   );
 }
 
@@ -4867,8 +5265,61 @@ function html(status: number, body: string): Response {
       "Content-Type": "text/html; charset=utf-8",
       "Cache-Control": "public, max-age=0, s-maxage=120",
       "Vary": "Accept-Language",
+      "Referrer-Policy": "strict-origin-when-cross-origin",
+      ...htmlDefenceHeaders(),
     },
   });
+}
+
+// ── 🛡️ The defence headers of EVERY HTML page (security audit 2026-12-09,
+//    WEB-04) ─────────────────────────────────────────────────────────────────
+// Until that audit only /report and the OAuth pages had them: the seed pages,
+// the lists, /p, /c, /collab, /r and /connect went out sniffable and inside
+// anybody's <iframe>. html(), htmlSegnala() and htmlOauth() — the only three
+// places that write text/html — all spread this; a fourth that does not is
+// red in rotte_oauth_e_intestazioni_test.ts.
+//
+// • The frame ban is ENFORCED from day one, twice: X-Frame-Options for old
+//   browsers, `frame-ancestors 'none'` for the rest. Nothing frames
+//   share.fluera.dev — checked 2026-12-10 in fluera-landing, the engine, the
+//   app and Stilonda.
+// • The full policy is on TRIAL in Content-Security-Policy-Report-Only: a
+//   violation only shows in the console of whoever opens the page, nothing is
+//   blocked. It is written from the pages themselves (2026-12-10): scripts
+//   and styles inline only, no `on…=` handlers, fonts from fluera.dev, images
+//   over https (Supabase Storage; 'self' for the local stack), forms to this
+//   origin, no fetch/XHR/WebSocket from the browser, no iframe, video or
+//   <base>. Enforcing it = CSP_ENFORCED to true. The test checks every page
+//   against the policy it ships with, whichever header carries it.
+// • form-action on the OAuth pages: Chrome applies form-action to the
+//   REDIRECTS that follow a submission too, and «Autorizza» posts to
+//   /oauth/approve, which answers 302 to the client's redirect_uri on another
+//   origin — https anywhere, or http on localhost (oauthRegister's rule).
+//   'self' alone would stop every connector at its last step.
+const CSP_ENFORCED = false;
+const FORM_ACTION_SITE = "'self'";
+const FORM_ACTION_OAUTH = "'self' https: http://localhost:* http://127.0.0.1:*";
+function fullCsp(formAction: string): string {
+  return [
+    "default-src 'none'",
+    "img-src 'self' https: data:",
+    "style-src 'unsafe-inline'",
+    `font-src ${SITE}`,
+    "script-src 'unsafe-inline'",
+    "base-uri 'none'",
+    `form-action ${formAction}`,
+    "frame-ancestors 'none'",
+  ].join("; ");
+}
+function htmlDefenceHeaders(formAction = FORM_ACTION_SITE): Record<string, string> {
+  return {
+    "X-Content-Type-Options": "nosniff",
+    "X-Frame-Options": "DENY",
+    ...(CSP_ENFORCED ? { "Content-Security-Policy": fullCsp(formAction) } : {
+      "Content-Security-Policy": "frame-ancestors 'none'",
+      "Content-Security-Policy-Report-Only": fullCsp(formAction),
+    }),
+  };
 }
 /// Le pagine del collegamento OAuth portano uno stato firmato legato a una
 /// persona: mai in cache (la cache di bordo di html() le terrebbe 120 s), mai
@@ -4880,10 +5331,8 @@ function htmlOauth(status: number, body: string): Response {
     headers: {
       "Content-Type": "text/html; charset=utf-8",
       "Cache-Control": "no-store",
-      "Content-Security-Policy": "frame-ancestors 'none'",
-      "X-Frame-Options": "DENY",
       "Referrer-Policy": "no-referrer",
-      "X-Content-Type-Options": "nosniff",
+      ...htmlDefenceHeaders(FORM_ACTION_OAUTH),
     },
   });
 }
@@ -4912,8 +5361,8 @@ function json(obj: unknown): Response {
 const MCP_EPISTEMIC =
   "Conteggi, mai percentuali: secondo il modello, e se lo studente continua così.";
 const MCP_METHOD_NOTE =
-  "Il ripasso che conta si fa a libro chiuso dentro Fluera: questa lettura non registra nulla. " +
-  "Fluera alterna le materie di proposito (interleaving): non trasformare la lista in una maratona mono-materia. " +
+  `Il ripasso che conta si fa a libro chiuso dentro ${NOME_APP}: questa lettura non registra nulla. ` +
+  `${NOME_APP} alterna le materie di proposito (interleaving): non trasformare la lista in una maratona mono-materia. ` +
   "Chiudi SEMPRE un piano o un consiglio con il link `apri_in_fluera` del corso più urgente.";
 
 // Etichette-stadio leggibili (dal kill-test L0: i nomi SrsStage nudi
@@ -4951,6 +5400,7 @@ type McpPayload = {
   never_studied: McpUnseen[];
   never_studied_total: number;
   exam_gate?: McpExamGate;
+  plan?: McpPlan;
 };
 type McpBlocked = { title: string; blocker: string };
 type McpExamGate = {
@@ -4958,6 +5408,33 @@ type McpExamGate = {
   total: number;
   blocked: McpBlocked[];
   blocked_total: number;
+};
+// 🗓️ Il piano fino all'esame (coda 234), gemello di `digestPlanKeys` lato
+// Dart. Lo scrive il dispositivo SOLO con Mentore; i giorni sono le
+// mezzanotti LOCALI dello studente in millisecondi.
+type McpPlanExam = { day_ms: number; kind: string };
+type McpPlanToday = {
+  minutes: number;
+  reviews: number;
+  review_titles: string[];
+  questions: number;
+  practice_exam: string | null;
+  margin_day: boolean;
+};
+type McpPlan = {
+  day_ms: number;
+  today: McpPlanToday;
+  question_days_ms: number[];
+  question_days_total: number;
+  practice_exams: McpPlanExam[];
+  margin_day_ms: number | null;
+  reviews_not_fitting: number;
+  questions_not_fitting: number;
+};
+/// 🔒 L'insieme CHIUSO dei tipi di esame di prova (`kDigestPlanKinds`).
+const MCP_PLAN_KINDS: Record<string, string> = {
+  written: "scritto",
+  oral: "orale",
 };
 
 /// 🔒 Gemello dell'insieme chiuso lato Dart (`kDigestBlockerValues`). Vive
@@ -5006,6 +5483,68 @@ const mcpCount = (v: unknown, max: number): number =>
   typeof v === "number" && Number.isFinite(v) && v >= 0 && v <= max
     ? Math.floor(v)
     : 0;
+/// Un ISTANTE che arriva dal device: millisecondi interi, positivi, prima
+/// dell'anno 3000. Fuori range ⇒ null (un giorno assurdo non diventa un
+/// giorno plausibile, per la stessa ragione di `mcpCount`).
+const MCP_MAX_MS = 32_503_680_000_000;
+const mcpMs = (v: unknown): number | null =>
+  typeof v === "number" && Number.isInteger(v) && v > 0 && v < MCP_MAX_MS
+    ? v
+    : null;
+
+/// 🗓️ La proiezione del piano (coda 234). Il device lo costruisce gia' a
+/// schema chiuso, ma `payload_json` lo scrive `authenticated` e la RLS non ne
+/// vincola la forma: ogni campo e' ri-scelto e ri-cappato qui. Senza un
+/// `day_ms` valido il piano cade INTERO: senza il suo giorno non si sa cosa
+/// sia «oggi», e un piano senza oggi direbbe il giorno sbagliato.
+export function mcpProjectPlan(raw: unknown): McpPlan | null {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const r = raw as Record<string, unknown>;
+  const day = mcpMs(r.day_ms);
+  if (day === null) return null;
+  const t = (r.today && typeof r.today === "object" && !Array.isArray(r.today)
+    ? r.today
+    : {}) as Record<string, unknown>;
+  const titoli = (Array.isArray(t.review_titles) ? t.review_titles : [])
+    .map((x) => mcpText(x))
+    .filter((x) => x.length > 0)
+    .slice(0, MCP_MAX_LIST);
+  const giorni = (Array.isArray(r.question_days_ms) ? r.question_days_ms : [])
+    .map((x) => mcpMs(x))
+    .filter((x): x is number => x !== null)
+    .slice(0, MCP_MAX_LIST);
+  const prove = (Array.isArray(r.practice_exams) ? r.practice_exams : [])
+    .filter((x): x is Record<string, unknown> => !!x && typeof x === "object")
+    .map((x) => ({ day_ms: mcpMs(x.day_ms), kind: x.kind }))
+    // Un tipo fuori dall'insieme chiuso non e' dichiarato: la voce cade.
+    .filter((x): x is McpPlanExam =>
+      x.day_ms !== null && typeof x.kind === "string" && x.kind in MCP_PLAN_KINDS
+    )
+    .slice(0, MCP_MAX_LIST);
+  const provaOggi = typeof t.practice_exam === "string" &&
+      t.practice_exam in MCP_PLAN_KINDS
+    ? t.practice_exam
+    : null;
+  return {
+    day_ms: day,
+    today: {
+      minutes: mcpCount(t.minutes, 1440),
+      reviews: mcpCount(t.reviews, 9999),
+      review_titles: titoli,
+      questions: mcpCount(t.questions, 9999),
+      practice_exam: provaOggi,
+      margin_day: t.margin_day === true,
+    },
+    question_days_ms: giorni,
+    question_days_total: typeof r.question_days_total === "number"
+      ? mcpCount(r.question_days_total, 9999)
+      : giorni.length,
+    practice_exams: prove,
+    margin_day_ms: mcpMs(r.margin_day_ms),
+    reviews_not_fitting: mcpCount(r.reviews_not_fitting, 99999),
+    questions_not_fitting: mcpCount(r.questions_not_fitting, 99999),
+  };
+}
 
 // La proiezione a schema chiuso: gemella di `projectRow` dello spike e del
 // contratto Dart (`digestPayloadKeys` in study_digest_builder.dart).
@@ -5015,7 +5554,7 @@ export function mcpProjectRow(raw: Record<string, unknown>): McpRow {
   const p = mcpPick<McpPayload>(rawPayload, [
     "name", "exam_date_ms", "outcome", "readiness", "feasibility",
     "due", "due_total", "errors_due", "errors_due_total", "weak_topics",
-    "never_studied", "never_studied_total", "exam_gate",
+    "never_studied", "never_studied_total", "exam_gate", "plan",
   ]);
   p.readiness = mcpPick(((p.readiness ?? {}) as unknown) as Record<string, unknown>,
     ["ready", "at_risk", "never_studied"]) as McpPayload["readiness"];
@@ -5094,6 +5633,10 @@ export function mcpProjectRow(raw: Record<string, unknown>): McpRow {
   } else {
     delete p.exam_gate;
   }
+  // 🗓️ Il piano: ri-proiettato campo per campo, o niente.
+  const piano = mcpProjectPlan(p.plan as unknown);
+  if (piano) p.plan = piano;
+  else delete p.plan;
   row.payload = p;
   return row;
 }
@@ -5230,7 +5773,7 @@ const mcpDaysLeft = (examMs: number | null, now: number) => {
 // il primo snapshot NON VUOTO dei concetti) — ma resta verificabile solo su
 // un dispositivo: nessun cancello puo' provare che la camera si e' mossa.
 const mcpOpenInApp = (canvasId: string, concept?: string | null) =>
-  `https://share.fluera.dev/r/${canvasId}` +
+  `${share()}/r/${canvasId}` +
   (concept ? `?concept=${encodeURIComponent(concept)}` : "");
 
 function mcpWrap(
@@ -5588,8 +6131,141 @@ export function mcpCallTool(
         nota_controllo:
           "Non è un voto e non è una previsione d'esame: dice se su un argomento " +
           "è stato fatto abbastanza lavoro perché una prova a libro chiuso dentro " +
-          "Fluera abbia senso. Il motivo è la PRIMA condizione che manca, non " +
+          `${NOME_APP} abbia senso. Il motivo è la PRIMA condizione che manca, non ` +
           "l'unica: quando quella è risolta può comparirne un'altra, ed è normale.",
+      }, now);
+    }
+
+    // 🗓️ Il piano fino all'esame (coda 234). Il server NON lo calcola: lo
+    // legge com'e' uscito dal dispositivo (Mentore), e ci aggiunge solo i
+    // conti di calendario che dipendono da «adesso».
+    case "get_study_plan": {
+      if (args.course && !mcpFindCourse(active, String(args.course))) {
+        return mcpWrap(rows, {
+          errore: `Corso non trovato fra quelli attivi: "${args.course}". Usa list_courses.`,
+        }, now);
+      }
+      const scope = args.course
+        ? [mcpFindCourse(active, String(args.course))].filter(Boolean) as McpRow[]
+        : active;
+      const DAY_MS = 86_400_000;
+      const senzaPiano = scope
+        .filter((r) => !r.payload.plan)
+        .map((r) => r.payload.name);
+      let minutiOggi = 0;
+      const corsi = scope.filter((r) => r.payload.plan).map((r) => {
+        const piano = r.payload.plan!;
+        // 📅 `day_ms` e' la mezzanotte LOCALE del dispositivo il giorno in cui
+        // il piano e' stato fatto: quel giorno, per lo studente, va da
+        // `day_ms` a `day_ms` + 24 h. Contare da li' non chiede il fuso (che
+        // il server non conosce). Limite dichiarato: un'ora di scarto nei
+        // due giorni del cambio d'ora.
+        const giorniFa = Math.max(0, Math.floor((now - piano.day_ms) / DAY_MS));
+        const fresco = giorniFa === 0;
+        const delPiano = (ms: number) => Math.round((ms - piano.day_ms) / DAY_MS);
+        const davanti = (ms: number) => delPiano(ms) >= giorniFa;
+        const esameMs = r.payload.exam_date_ms;
+        const giorniAllEsame = esameMs == null ? null : delPiano(esameMs) - giorniFa;
+        const base = {
+          corso: r.payload.name,
+          esame: mcpExamDay(esameMs),
+          giorni_all_esame: giorniAllEsame,
+          ...(fresco ? {} : {
+            piano_del: mcpExamDay(piano.day_ms),
+            nota_piano_vecchio:
+              `Questo piano è stato calcolato ${giorniFa === 1 ? "ieri" : `${giorniFa} giorni fa`}: ` +
+              "il suo «oggi» non è quello di oggi, e non va presentato come tale. " +
+              "Restano solo i giorni ancora davanti. Il piano si ricalcola sul " +
+              `dispositivo quando lo studente torna a studiare su ${NOME_APP}.`,
+          }),
+          apri_in_fluera: mcpOpenInApp(r.canvas_id),
+        };
+        if (giorniAllEsame !== null && giorniAllEsame <= 0) {
+          return {
+            ...base,
+            nota_esame:
+              "La data d'esame è oggi o è già passata: questo piano non ha più giorni davanti.",
+          };
+        }
+        const t = piano.today;
+        if (fresco) minutiOggi += t.minutes;
+        const oggi = fresco
+          ? {
+            oggi: {
+              minuti: t.minutes,
+              ripassi: t.reviews,
+              ...(t.review_titles.length
+                ? {
+                  ripassi_quali: t.review_titles.map((c) => ({
+                    concetto: c,
+                    apri_in_fluera: mcpOpenInApp(r.canvas_id, c),
+                  })),
+                }
+                : {}),
+              ...(t.reviews > t.review_titles.length
+                ? {
+                  nota_ripassi: t.review_titles.length
+                    ? `Elenco parziale: ${t.review_titles.length} nomi su ${t.reviews}.`
+                    : `I nomi di questi ripassi non escono da ${NOME_APP}: dì quanti sono, non inventare quali.`,
+                }
+                : {}),
+              domande: t.questions,
+              esame_di_prova: t.practice_exam ? MCP_PLAN_KINDS[t.practice_exam] : null,
+              giorno_di_margine: t.margin_day,
+            },
+          }
+          : {};
+        const giorniDomande = piano.question_days_ms.filter(davanti).map((ms) => mcpExamDay(ms));
+        const margine = piano.margin_day_ms !== null && davanti(piano.margin_day_ms)
+          ? mcpExamDay(piano.margin_day_ms)
+          : null;
+        return {
+          ...base,
+          ...oggi,
+          giorni_con_domande: giorniDomande,
+          ...(piano.question_days_total > piano.question_days_ms.length
+            ? {
+              nota_giorni_con_domande:
+                "Elenco parziale: dopo l'ultimo giorno mostrato ce ne sono altri.",
+            }
+            : {}),
+          esami_di_prova: piano.practice_exams.filter((p) => davanti(p.day_ms)).map((p) => ({
+            giorno: mcpExamDay(p.day_ms),
+            tipo: MCP_PLAN_KINDS[p.kind],
+          })),
+          giorno_di_margine: margine,
+          ...(piano.reviews_not_fitting > 0 || piano.questions_not_fitting > 0
+            ? {
+              ...(piano.reviews_not_fitting > 0
+                ? { ripassi_che_non_entrano: piano.reviews_not_fitting }
+                : {}),
+              ...(piano.questions_not_fitting > 0
+                ? { domande_che_non_entrano: piano.questions_not_fitting }
+                : {}),
+              nota_non_entrano:
+                "Prima dell'esame non c'è posto per tutto nel tempo di ogni giorno. " +
+                "Dillo allo studente così com'è: non è un voto e non è una previsione.",
+            }
+            : {}),
+        };
+      });
+      return mcpWrap(scope.length ? scope : rows, {
+        piani: corsi,
+        minuti_oggi_in_tutto: minutiOggi,
+        ...(senzaPiano.length
+          ? {
+            senza_piano: senzaPiano,
+            nota_senza_piano:
+              "Per questi corsi da qui non c'è un piano (nessun esame davanti, o un " +
+              "estratto pubblicato senza piano). Non inventarne uno.",
+          }
+          : {}),
+        nota_piano:
+          `Il piano lo calcola ${NOME_APP} sul dispositivo dello studente, fino al giorno ` +
+          "prima di ogni esame, dentro un tempo al giorno per tutti i corsi insieme. " +
+          "Ripassi, domande sui propri appunti ed esami di prova si fanno dentro " +
+          `${NOME_APP}. Non ricalcolarlo e non spostarne i giorni: se lo studente vuole ` +
+          `cambiarlo, lo cambia in ${NOME_APP}.`,
       }, now);
     }
 
@@ -5614,7 +6290,7 @@ export const MCP_TOOL_DEFS = [
       openWorldHint: false,
     },
     description:
-      "Elenca i corsi dello studente su Fluera: data d'esame, giorni rimanenti, prontezza a conteggi (sopra soglia / a rischio / mai studiati), i NOMI dei concetti mai studiati, esito. Un corso «superato» è fuori dalla pianificazione.",
+      `Elenca i corsi dello studente su ${NOME_APP}: data d'esame, giorni rimanenti, prontezza a conteggi (sopra soglia / a rischio / mai studiati), i NOMI dei concetti mai studiati, esito. Un corso «superato» è fuori dalla pianificazione.`,
     inputSchema: { type: "object", properties: {}, additionalProperties: false },
   },
   {
@@ -5655,7 +6331,7 @@ export const MCP_TOOL_DEFS = [
       openWorldHint: false,
     },
     description:
-      "Cosa fare ADESSO: i concetti in scadenza (con `regge_giorni` = per quanti giorni il modello dice che il ricordo tiene, e `gia_caduto_volte`), gli errori da ricontrollare, e i concetti MAI studiati da cui iniziare. Lista globale annotata per corso (mai in silo: Fluera alterna le materie di proposito). Opzionale: filtra per corso. Zero in scadenza NON significa «a posto»: leggi `nota_zero` se c'è. Chiudi ogni piano col link apri_in_fluera.",
+      `Cosa fare ADESSO: i concetti in scadenza (con \`regge_giorni\` = per quanti giorni il modello dice che il ricordo tiene, e \`gia_caduto_volte\`), gli errori da ricontrollare, e i concetti MAI studiati da cui iniziare. Lista globale annotata per corso (mai in silo: ${NOME_APP} alterna le materie di proposito). Opzionale: filtra per corso. Zero in scadenza NON significa «a posto»: leggi \`nota_zero\` se c'è. Chiudi ogni piano col link apri_in_fluera.`,
     inputSchema: {
       type: "object",
       properties: { course: { type: "string" } },
@@ -5725,6 +6401,27 @@ export const MCP_TOOL_DEFS = [
       additionalProperties: false,
     },
   },
+  {
+    // 🗓️ Coda 234: il piano fino all'esame, come lo calcola Fluera sul
+    // dispositivo (solo con Mentore). Un tool a parte, non un campo di
+    // `get_readiness`: la domanda «da dove parto oggi?» riguarda tutti i corsi
+    // insieme (il tempo di un giorno e' uno solo), non un corso alla volta.
+    name: "get_study_plan",
+    annotations: {
+      title: "Il piano fino all'esame",
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: false,
+    },
+    description:
+      "Il piano di studio che " + NOME_APP + " calcola fino a ogni esame. Per OGGI: i minuti, quanti concetti ripassare (e quali, quando lo studente lascia uscire i nomi), se ci sono le domande sui propri appunti o un esame di prova scritto o orale, e se è il giorno di margine. Poi: i giorni con le domande, i giorni e il tipo degli esami di prova, il giorno di margine prima dell'esame, e quanti ripassi e domande non ci stanno. È il piano di " + NOME_APP + ": non ricalcolarlo. Un corso in `senza_piano` non ha un piano da qui: non inventarlo. Opzionale: filtra per corso.",
+    inputSchema: {
+      type: "object",
+      properties: { course: { type: "string" } },
+      additionalProperties: false,
+    },
+  },
 ];
 
 const MCP_CORS = {
@@ -5770,7 +6467,7 @@ async function handleMcp(req: Request): Promise<Response> {
       // `mcp_resolve_token` non dice quale delle condizioni manca: le
       // elenca tutte (361: anche la linea IA).
       motivo = "chiave personale non valida o revocata, oppure il consenso " +
-        "«Assistente AI collegato» e spento in Fluera, oppure Fluera Mentore " +
+        `«Assistente AI collegato» e spento in ${NOME_APP}, oppure ${NOME_APP} Mentore ` +
         "non e attivo su questo account";
     }
   } else if (token.length > 0) {
@@ -5785,11 +6482,11 @@ async function handleMcp(req: Request): Promise<Response> {
       if (await mcpOauthDirittoOk(sub)) {
         userId = sub;
       } else if ((await mcpCosaManca(sub)) === "linea_ia") {
-        motivo = "collegare l'assistente fa parte di Fluera Mentore, che su " +
-          "questo account non e attivo: si attiva dall'app Fluera";
+        motivo = `collegare l'assistente fa parte di ${NOME_APP} Mentore, che su ` +
+          `questo account non e attivo: si attiva dall'app ${NOME_APP}`;
       } else {
         motivo = "il consenso «Assistente AI collegato» non e attivo su " +
-          "questo account: accendilo in Fluera -> Impostazioni -> Privacy";
+          `questo account: accendilo in ${NOME_APP} -> Impostazioni -> Privacy`;
       }
     }
   }
@@ -5802,7 +6499,7 @@ async function handleMcp(req: Request): Promise<Response> {
       headers: {
         ...MCP_CORS,
         "www-authenticate":
-          `Bearer resource_metadata="${OAUTH_ISSUER}/.well-known/oauth-protected-resource", scope="${OAUTH_SCOPE}"`,
+          `Bearer resource_metadata="${oauthIssuer()}/.well-known/oauth-protected-resource", scope="${OAUTH_SCOPE}"`,
         "content-type": "application/json",
       },
     });
@@ -5863,7 +6560,7 @@ async function handleMcp(req: Request): Promise<Response> {
             capabilities: { tools: { listChanged: false } },
             serverInfo: { name: "fluera-study", version: "0.1.0" },
             instructions:
-              "Dati di misura dello studio su Fluera (sola lettura). " +
+              `Dati di misura dello studio su ${NOME_APP} (sola lettura). ` +
               MCP_EPISTEMIC + " " + MCP_METHOD_NOTE,
           },
         });
@@ -5898,7 +6595,7 @@ async function handleMcp(req: Request): Promise<Response> {
             corsi: [],
             nota: "Nessun estratto pubblicato. Due cause possibili, e da qui " +
               "non sono distinguibili: lo studente non ha ancora corsi in " +
-              "Fluera, oppure l'app non ha ancora pubblicato da questo " +
+              `${NOME_APP}, oppure l'app non ha ancora pubblicato da questo ` +
               "dispositivo. Non dedurne che non abbia nulla da studiare.",
             metodo: MCP_METHOD_NOTE,
           }
@@ -5962,8 +6659,14 @@ async function handleMcp(req: Request): Promise<Response> {
 // refresh — vive nel database; l'access token dura poco e non si revoca.
 // ═══════════════════════════════════════════════════════════════════════════
 
-export const MCP_RESOURCE = "https://share.fluera.dev/mcp"; // URI canonico (RFC 8707)
-export const OAUTH_ISSUER = "https://share.fluera.dev";
+/// The share.fluera.dev names, for the tests that pin them. The server uses
+/// [mcpResource] and [oauthIssuer]: the MCP connector and its OAuth server are
+/// per host (queue 221) — a token, a code or a refresh minted on one name is
+/// worthless on the other.
+export const MCP_RESOURCE = `${SHARE_LEGACY}/mcp`; // URI canonico (RFC 8707)
+export const OAUTH_ISSUER = SHARE_LEGACY;
+const mcpResource = (): string => `${share()}/mcp`;
+const oauthIssuer = (): string => share();
 const OAUTH_SCOPE = "study:read";
 const OAUTH_CODE_TTL_MS = 10 * 60 * 1000;
 const OAUTH_ACCESS_TTL_S = 60 * 60; // 1 ora: corta di proposito, c'è il refresh
@@ -6041,9 +6744,9 @@ export async function jwtVerify(token: string): Promise<Record<string, unknown> 
   }
   const now = Math.floor(Date.now() / 1000);
   if (typeof claims.exp !== "number" || claims.exp <= now) return null;
-  if (claims.iss !== OAUTH_ISSUER) return null;
+  if (claims.iss !== oauthIssuer()) return null;
   const aud = claims.aud;
-  const audOk = Array.isArray(aud) ? aud.includes(MCP_RESOURCE) : aud === MCP_RESOURCE;
+  const audOk = Array.isArray(aud) ? aud.includes(mcpResource()) : aud === mcpResource();
   if (!audOk) return null; // RFC 8707: emesso per NOI, o non vale
   if (typeof claims.sub !== "string" || claims.sub.length === 0) return null;
   return claims;
@@ -6081,21 +6784,21 @@ const oauthError = (error: string, desc: string, status = 400) =>
 
 export function protectedResourceMetadata(): Response {
   return oauthJson({
-    resource: MCP_RESOURCE,
-    authorization_servers: [OAUTH_ISSUER],
+    resource: mcpResource(),
+    authorization_servers: [oauthIssuer()],
     scopes_supported: [OAUTH_SCOPE],
     bearer_methods_supported: ["header"],
-    resource_documentation: `${OAUTH_ISSUER}/connect`,
+    resource_documentation: `${oauthIssuer()}/connect`,
   });
 }
 
 export function authorizationServerMetadata(): Response {
   return oauthJson({
-    issuer: OAUTH_ISSUER,
-    authorization_endpoint: `${OAUTH_ISSUER}/oauth/authorize`,
-    token_endpoint: `${OAUTH_ISSUER}/oauth/token`,
-    registration_endpoint: `${OAUTH_ISSUER}/oauth/register`,
-    revocation_endpoint: `${OAUTH_ISSUER}/oauth/revoke`,
+    issuer: oauthIssuer(),
+    authorization_endpoint: `${oauthIssuer()}/oauth/authorize`,
+    token_endpoint: `${oauthIssuer()}/oauth/token`,
+    registration_endpoint: `${oauthIssuer()}/oauth/register`,
+    revocation_endpoint: `${oauthIssuer()}/oauth/revoke`,
     scopes_supported: [OAUTH_SCOPE],
     response_types_supported: ["code"],
     grant_types_supported: ["authorization_code", "refresh_token"],
@@ -6123,6 +6826,10 @@ async function oauthRegister(req: Request): Promise<Response> {
     return oauthError("invalid_client_metadata", "JSON malformato");
   }
   const uris = Array.isArray(body.redirect_uris) ? body.redirect_uris as unknown[] : [];
+  // 🔒 2026-12-10 (AI-03): al massimo 10, così una riga di oauth_clients non
+  // supera ~5 KB. I connettori veri ne mandano una (claude.ai, ChatGPT) o
+  // poche (una per porta di localhost dei client da scrivania).
+  if (uris.length > 10) return oauthError("invalid_redirect_uri", "al massimo 10 redirect_uris");
   const redirects: string[] = [];
   for (const u of uris) {
     if (typeof u !== "string" || u.length > 512) continue;
@@ -6197,7 +6904,7 @@ async function oauthAuthorize(req: Request, url: URL): Promise<Response> {
   const challenge = p.get("code_challenge") ?? "";
   const method = p.get("code_challenge_method") ?? "";
   const state = p.get("state") ?? "";
-  const resource = p.get("resource") ?? MCP_RESOURCE;
+  const resource = p.get("resource") ?? mcpResource();
 
   // 🔑 Gli errori PRIMA di aver validato client+redirect NON si rimandano al
   // redirect_uri (sarebbe un open redirect): si mostrano qui.
@@ -6221,7 +6928,7 @@ async function oauthAuthorize(req: Request, url: URL): Promise<Response> {
     const u = new URL(redirectUri);
     u.searchParams.set("error", err);
     u.searchParams.set("error_description", desc);
-    u.searchParams.set("iss", OAUTH_ISSUER); // RFC 9207 anche sugli errori
+    u.searchParams.set("iss", oauthIssuer()); // RFC 9207 anche sugli errori
     if (state) u.searchParams.set("state", state);
     return versoIlClient(u);
   };
@@ -6229,9 +6936,9 @@ async function oauthAuthorize(req: Request, url: URL): Promise<Response> {
   if (!/^[A-Za-z0-9._~-]{43,128}$/.test(challenge)) {
     return back("invalid_request", "code_challenge malformato");
   }
-  if (resource !== MCP_RESOURCE) {
+  if (resource !== mcpResource()) {
     // RFC 8707: un token per un'altra risorsa non lo emettiamo.
-    return back("invalid_target", `resource deve essere ${MCP_RESOURCE}`);
+    return back("invalid_target", `resource deve essere ${mcpResource()}`);
   }
 
   const richiesta = { clientId, redirectUri, challenge, state, resource };
@@ -6242,7 +6949,7 @@ async function oauthAuthorize(req: Request, url: URL): Promise<Response> {
   // segnaposto letterale al posto dello stato.)
 
   // Passo 1: nessuna identità → si va ad accedere a Fluera.
-  const ritorno = new URL(`${OAUTH_ISSUER}/oauth/callback`);
+  const ritorno = new URL(`${oauthIssuer()}/oauth/callback`);
   // 🔏 FIRMATO, non solo impacchettato: il callback verifica l'HMAC, e uno
   // stato non firmato faceva morire OGNI collegamento con «sessione scaduta».
   // (Trovato prima che ci passasse un utente: i pezzi erano provati, il
@@ -6350,8 +7057,10 @@ export async function oauthOpenState(signed: string, ora = Date.now()): Promise<
 /// sicurezza 2026-11-26, AI-01). Un 302 il cui Location non ha frammento
 /// EREDITA quello della richiesta (RFC 9110 §10.2.2). Chi apre un accesso
 /// Supabase in flusso implicito (`/auth/v1/authorize` SENZA `code_challenge`)
-/// con ritorno su /oauth/authorize o /oauth/callback — il jolly di
-/// `additional_redirect_urls` copre tutto `share.fluera.dev` — arriva qui con
+/// con ritorno su /oauth/callback — fino al 2026-11-26 il jolly di
+/// `additional_redirect_urls` copriva tutto `share.fluera.dev`; dal
+/// 2026-12-10 la lista accetta solo il callback esatto e
+/// `callback?fluera_state=*.*` (WEB-02) — arriva qui con
 /// `#access_token=…&refresh_token=…` nell'URL. Il server non lo vede, ma il
 /// browser lo consegnerebbe al `redirect_uri`, che chiunque registra con
 /// /oauth/register: la sessione Supabase della vittima a un estraneo. Un
@@ -6374,7 +7083,7 @@ async function oauthExpiredRedirect(signed: string, conUtente: boolean): Promise
   const u = new URL(d.redirectUri);
   u.searchParams.set("error", "access_denied");
   u.searchParams.set("error_description", "sessione scaduta: riprova il collegamento");
-  u.searchParams.set("iss", OAUTH_ISSUER);
+  u.searchParams.set("iss", oauthIssuer());
   if (d.state) u.searchParams.set("state", d.state);
   return versoIlClient(u);
 }
@@ -6490,11 +7199,15 @@ async function oauthCallback(req: Request, url: URL): Promise<Response> {
   if (r.userId !== undefined) {
     return htmlOauth(400, statusPage(tx, tx.oauth.scaduta, tx.oauth.daCapo));
   }
+  // 🌍 A state signed for the other name's connector is not ours (queue 221).
+  if (r.resource !== mcpResource()) {
+    return htmlOauth(400, statusPage(tx, tx.oauth.scaduta, tx.oauth.daCapo));
+  }
   const code = url.searchParams.get("code") ?? "";
   if (!code) {
     const u = new URL(r.redirectUri);
     u.searchParams.set("error", "access_denied");
-    u.searchParams.set("iss", OAUTH_ISSUER);
+    u.searchParams.set("iss", oauthIssuer());
     if (r.state) u.searchParams.set("state", r.state);
     return versoIlClient(u);
   }
@@ -6535,9 +7248,14 @@ async function oauthApprove(req: Request): Promise<Response> {
   if (!UUID_RE.test(uid)) {
     return htmlOauth(400, statusPage(tx, tx.oauth.scaduta, tx.oauth.daCapoBreve));
   }
+  // 🌍 Approved on one name, for the other name's connector: refused, so no
+  // code is ever minted for a resource this host does not serve (queue 221).
+  if (r.resource !== mcpResource()) {
+    return htmlOauth(400, statusPage(tx, tx.oauth.scaduta, tx.oauth.daCapoBreve));
+  }
   const u = new URL(r.redirectUri);
   if (r.state) u.searchParams.set("state", r.state);
-  u.searchParams.set("iss", OAUTH_ISSUER); // RFC 9207
+  u.searchParams.set("iss", oauthIssuer()); // RFC 9207
 
   if (String(form.get("ok")) !== "1") {
     u.searchParams.set("error", "access_denied");
@@ -6627,7 +7345,7 @@ async function oauthNegatoSenzaDiritto(uid: string): Promise<Response> {
   return (await mcpCosaManca(uid)) === "linea_ia"
     ? oauthError(
       "access_denied",
-      "collegare l'assistente fa parte di Fluera Mentore, che su questo account non è attivo",
+      `collegare l'assistente fa parte di ${NOME_APP} Mentore, che su questo account non è attivo`,
       403,
     )
     : oauthError("access_denied", "il consenso allo studio è stato ritirato", 403);
@@ -6655,7 +7373,7 @@ async function oauthIssue(
 ): Promise<Response> {
   const now = Math.floor(Date.now() / 1000);
   const access = await jwtSign({
-    iss: OAUTH_ISSUER,
+    iss: oauthIssuer(),
     sub: userId,
     aud: resource,
     client_id: clientId,
@@ -6702,6 +7420,10 @@ async function oauthGrantCode(form: FormData): Promise<Response> {
   const rows = await r.json() as Array<Record<string, string>>;
   const row = rows[0];
   if (!row) return oauthError("invalid_grant", "codice sconosciuto");
+  // 🌍 A code minted for the other name's connector is unknown HERE — checked
+  // before the reuse rule, so redeeming it on the wrong host neither consumes
+  // it nor revokes its session: it stays good at home (queue 221).
+  if (row.resource !== mcpResource()) return oauthError("invalid_grant", "codice sconosciuto");
 
   // 🔁 RIUSO = FURTO. Un codice già consumato che ricompare significa che
   // qualcuno l'ha intercettato: OAuth 2.1 §4.1.3 vuole che si neghi, e che si
@@ -6758,6 +7480,8 @@ async function oauthGrantRefresh(form: FormData): Promise<Response> {
   if (!r || !r.ok) return oauthError("server_error", "riprova", 503);
   const row = (await r.json() as Array<Record<string, string | null>>)[0];
   if (!row) return oauthError("invalid_grant", "refresh sconosciuto");
+  // 🌍 Same rule for a refresh of the other name: unknown here, untouched there.
+  if (row.resource !== mcpResource()) return oauthError("invalid_grant", "refresh sconosciuto");
   if (row.revoked_at) return oauthError("invalid_grant", "sessione revocata");
   if (row.rotated_to) {
     // Un refresh GIÀ ruotato che ritorna = copia rubata: si chiude tutta la
@@ -6809,13 +7533,13 @@ function renderConnectPage(req: Request): string {
   const it = (req.headers.get("accept-language") ?? "").toLowerCase().startsWith("it");
   const t = it
     ? {
-      h: "Collega il tuo assistente a Fluera",
+      h: `Collega il tuo assistente a ${NOME_APP}`,
       p: "Il tuo assistente AI può leggere <strong>cosa devi ripassare e quando</strong>: corsi e date d'esame, i concetti in scadenza con quanto reggono e quante volte sono già caduti, quelli che non hai mai aperto, su quali concetti hai una correzione da ricontrollare, e i punti deboli come fasce. <strong>Mai il contenuto dei tuoi appunti</strong>: non la tua calligrafia, non il testo riconosciuto, non la frase che avevi sbagliato — e non può scrivere nulla.",
-      pre: "Prima di tutto, in Fluera:",
+      pre: `Prima di tutto, in ${NOME_APP}:`,
       s1: "Impostazioni → Privacy → attiva <strong>Assistente AI collegato</strong>",
       s2: "Impostazioni → Funzioni cognitive → <strong>Collega il tuo assistente</strong>",
       web: "Dai connettori (claude.ai, ChatGPT)",
-      webp: "Aggiungi un connettore con questo indirizzo, poi accedi con l'account che usi su Fluera e autorizza:",
+      webp: `Aggiungi un connettore con questo indirizzo, poi accedi con l'account che usi su ${NOME_APP} e autorizza:`,
       cli: "Da terminale (Claude Code)",
       clip: "Crea una chiave nell'app e incolla il comando che ti mostra:",
       ask: "Cosa puoi chiedergli",
@@ -6833,13 +7557,13 @@ function renderConnectPage(req: Request): string {
       rev: "Puoi revocare in ogni momento dall'app. Revocare il consenso chiude tutte le sessioni e cancella l'estratto conservato. Il ripasso che conta si fa comunque qui: a libro chiuso, con la tua calligrafia.",
     }
     : {
-      h: "Connect your assistant to Fluera",
+      h: `Connect your assistant to ${NOME_APP}`,
       p: "Your AI assistant can read <strong>what you need to review and when</strong>: courses and exam dates, the concepts due with how long they hold and how many times they have lapsed, the ones you have never opened, which concepts carry a correction to recheck, and weak points as coarse bands. <strong>Never the content of your notes</strong>: not your handwriting, not the recognised text, not the sentence you got wrong — and it cannot write anything.",
-      pre: "First, in Fluera:",
+      pre: `First, in ${NOME_APP}:`,
       s1: "Settings → Privacy → turn on <strong>Connected AI assistant</strong>",
       s2: "Settings → Cognitive features → <strong>Connect your assistant</strong>",
       web: "From connectors (claude.ai, ChatGPT)",
-      webp: "Add a connector with this address, then sign in with your Fluera account and approve:",
+      webp: `Add a connector with this address, then sign in with your ${NOME_APP} account and approve:`,
       cli: "From the terminal (Claude Code)",
       clip: "Create a key in the app and paste the command it shows you:",
       ask: "What you can ask it",
@@ -6870,10 +7594,10 @@ function renderConnectPage(req: Request): string {
     <ol><li>${t.s1}</li><li>${t.s2}</li></ol>
     <h2>${esc(t.web)}</h2>
     <p>${esc(t.webp)}</p>
-    <p><code>${MCP_RESOURCE}</code></p>
+    <p><code>${mcpResource()}</code></p>
     <h2>${esc(t.cli)}</h2>
     <p>${esc(t.clip)}</p>
-    <p><code>claude mcp add --transport http fluera-study ${MCP_RESOURCE} --header "Authorization: Bearer fmcp_…"</code></p>
+    <p><code>claude mcp add --transport http fluera-study ${mcpResource()} --header "Authorization: Bearer fmcp_…"</code></p>
     <h2>${esc(t.ask)}</h2>
     <p>${esc(t.askp)}</p>
     <ul class="chiedi">${t.q.map((d) => `<li>${esc(d)}</li>`).join("")}</ul>

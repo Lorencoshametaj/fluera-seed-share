@@ -255,3 +255,28 @@ curl -sI https://share.fluera.dev/s/<hash>           # 200 + text/html
 ```
 Then run a real hash through https://developers.facebook.com/tools/debug/ to see
 the og:image unfurl.
+
+## Defence headers and /oauth/ (audit 2026-12-09, WEB-02 and WEB-04)
+
+Every HTML page goes out through `html()`, `htmlSegnala()` or `htmlOauth()`,
+and all three spread `htmlDefenceHeaders()`: `nosniff`, `X-Frame-Options: DENY`
+and an **enforced** `frame-ancestors 'none'` from day one. The full policy
+(`default-src 'none'`, fonts only from fluera.dev, inline scripts and styles,
+`base-uri 'none'`, `form-action`) ships in `Content-Security-Policy-Report-Only`
+while `CSP_ENFORCED = false` in `index.ts`; set it to `true` to enforce it
+(then update `oauth_identita_test.ts`, which pins the consent page's enforced
+CSP to the frame ban alone). There is no report endpoint: Report-Only
+violations show only in the browser console. `/collab/` and `/r/` are
+`private, no-store`. Under `/oauth/` only the six OAuth routes answer; any
+other path there is a 404.
+
+```bash
+curl -sI https://share.fluera.dev/connect | grep -i 'x-content-type\|x-frame\|content-security'
+curl -s -o /dev/null -w '%{http_code}\n' https://share.fluera.dev/oauth/callback/qualunque   # 404
+curl -s -o /dev/null -w '%{redirect_url}\n' https://share.fluera.dev/qualcosa/di/ignoto      # https://fluera.dev/#_
+```
+
+GoTrue's allow-list (`config.toml`, both `[auth]` and
+`[remotes.production.auth]`) holds only `…/oauth/callback` and
+`…/oauth/callback?fluera_state=*.*`; the test
+`rotte_oauth_e_intestazioni_test.ts` checks both lists against GoTrue's glob.
