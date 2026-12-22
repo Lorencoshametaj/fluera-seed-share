@@ -60,7 +60,7 @@ const SHARE_DELLE_APP = SHARE_LEGACY;
 // fluera_engine/lib/src/config/public_domains.dart, flipped together by
 // tools/dominio_stilera/accendi.sh.
 const STILERA_SITE_LIVE = true;
-const STILERA_EMAIL_LIVE = false;
+const STILERA_EMAIL_LIVE = true;
 const SITE = STILERA_SITE_LIVE ? "https://stilera.app" : "https://fluera.dev";
 const MAIL_DOMAIN = STILERA_EMAIL_LIVE ? "stilera.app" : "fluera.dev";
 const MAIL_LORENCO = `lorenco@${MAIL_DOMAIN}`;
@@ -229,7 +229,7 @@ const CRAWLER_ADDESTRAMENTO = [
 //
 // 🔒 2026-12-10 (AI-03): `info` è il secondo argomento di Deno.serve. Il suo
 // remoteAddr (l'altro capo della connessione) si conserva qui per clientIp, che
-// lo usa quando X-Forwarded-For non dice niente. Dichiarata PRIMA di `servi`:
+// dal 21/12 (coda 340) lo usa PRIMA di X-Forwarded-For, se è pubblico. Dichiarata PRIMA di `servi`:
 // le richieste arrivano dopo la valutazione del modulo, ma non si scommette.
 const _connessione = new WeakMap<Request, string>();
 const serviNelNome = async (req: Request, info?: { remoteAddr?: Deno.Addr }): Promise<Response> => {
@@ -714,7 +714,7 @@ const serviNelNome = async (req: Request, info?: { remoteAddr?: Deno.Addr }): Pr
       ? `https://play.google.com/store/apps/details?id=${BUNDLE_ID}`
       : platform === "ios" && APPLE_APP_ID
       ? `https://apps.apple.com/app/id${APPLE_APP_ID}`
-      : `${SITE}/beta`;
+      : `${SITE}/#download`;
     return new Response(null, {
       status: 302,
       headers: { Location: target, "Cache-Control": "no-store" },
@@ -756,7 +756,7 @@ const serviNelNome = async (req: Request, info?: { remoteAddr?: Deno.Addr }): Pr
     } else if (platform === "other") {
       target = `${SITE}/?i=${encodeURIComponent(code)}`;
     } else {
-      target = `${SITE}/beta`;
+      target = `${SITE}/#download`;
     }
     // 302 (not 301): the target is per-UA and must never be cached.
     return new Response(null, {
@@ -775,7 +775,15 @@ const serviNelNome = async (req: Request, info?: { remoteAddr?: Deno.Addr }): Pr
   // any heavy public exposure — the in-memory per-IP limiter below is a floor
   // (per-isolate, resets on cold start), not a real abuse defense.
   if (/\/report\/?$/.test(path)) {
-    if (req.method === "POST") return await handleReportPost(req);
+    if (req.method === "POST") {
+      // The key's SOURCE (never its value) rides on every POST answer: the
+      // curl check after a deploy reads it, and an edge that changes what it
+      // sends shows up there instead of as a silent bypass.
+      const r = await handleReportPost(req);
+      const conDa = new Response(r.body, r);
+      conDa.headers.set("X-Chiave-Da", chiaveCliente(req).da);
+      return conDa;
+    }
     const qHash = (reqUrl.searchParams.get("hash") ?? "").trim().toLowerCase();
     const qNumero = reqUrl.searchParams.get("numero") ?? "";
     const ui = uiSegnala(reqUrl.searchParams.get("lingua"));
@@ -1157,7 +1165,9 @@ const TESTI_IT = {
   // fluera.dev nella stessa lingua (I18N-03): la home e la beta italiane
   // stanno sotto /it/, i testi legali italiani sotto /legal/ senza prefisso.
   sito: `${SITE}/it/`,
-  beta: `${SITE}/it/beta/`,
+  // Dritto alla sezione «scarica» della home (coda 331, 21/12/2026): /it/beta/
+  // era un indirizzo del sito vecchio, un rimando in più prima di arrivarci.
+  beta: `${SITE}/it/#scarica`,
   privacy: `${SITE}/legal/privacy/`,
   termini: `${SITE}/legal/terms/`,
   catalogo: "Catalogo",
@@ -1365,7 +1375,7 @@ const TESTI_EN: Testi = {
   lingua: "en",
   formato: "en-US",
   sito: `${SITE}/`,
-  beta: `${SITE}/beta/`,
+  beta: `${SITE}/#download`,
   privacy: `${SITE}/legal/privacy/en/`,
   termini: `${SITE}/legal/terms/en/`,
   catalogo: "Catalogue",
@@ -4807,37 +4817,53 @@ function reportRateLimited(ip: string): boolean {
 //
 // Prima era la PRIMA voce di X-Forwarded-For: quella la scrive il client, e
 // cambiandola a ogni richiesta nessun tetto fermava nessuno (la prova
-// dell'audit: 40 segnalazioni depositate su 40). Ora:
-//   1. la voce PUBBLICA più a destra di X-Forwarded-For. Ogni proxy AGGIUNGE
-//      in fondo l'indirizzo da cui ha ricevuto la richiesta: le voci a destra
-//      le scrive l'infrastruttura, quelle a sinistra chiunque. Le reti private,
-//      il loopback e i link-local si saltano (sono i nostri hop interni);
-//   2. senza una voce pubblica, l'indirizzo della connessione (remoteAddr di
-//      Deno.serve), se è pubblico;
-//   3. poi X-Real-IP, poi "unknown".
-// L'ordine è una scelta: la documentazione del nuovo Deno Deploy non dice né
-// che cosa c'è in remoteAddr né che cosa fa di X-Forwarded-For, e le
-// segnalazioni pubbliche (deno/fresh, nitro) vedono in remoteAddr il proxy
-// (loopback o 34.120.x.x, Google) e il client in X-Forwarded-For. Con la
-// connessione per prima, se il proxy fosse pubblico la chiave sarebbe UNA per
-// tutti e il primo spammer chiuderebbe /report e /mcp al mondo intero; con la
-// voce di destra per prima, il caso peggiore (un bordo che inoltra
-// X-Forwarded-For senza toccarlo) è falsificabile come prima, non peggio.
-// Dopo la pubblicazione si misura: 8 POST a /report con un hash NON valido (il
-// tetto viene prima della validazione: niente righe) e X-Forwarded-For
-// inventato che cambia a ogni invio. 400×6 poi 429 = la voce di destra è del
-// bordo; 400×8 = il bordo inoltra quella del client. Subito dopo, un POST da
-// un'altra rete: 429 = la chiave è una per tutti.
+// dell'audit: 40 segnalazioni depositate su 40). Il 10/12 è passata alla voce
+// pubblica più a DESTRA, con la connessione solo dopo.
+//
+// 📏 2026-12-20, misurato in produzione (coda 340), da un PC, 8 POST a /report
+// con hash NON valido (il tetto viene prima della validazione: niente righe):
+//   - X-Forwarded-For inventato e diverso a ogni invio → 400×8: il bordo di
+//     Deno Deploy NON aggiunge in fondo l'indirizzo vero, inoltra la voce del
+//     client così com'è. La voce di destra è quindi del client: falsificabile;
+//   - subito dopo, senza X-Forwarded-For → 400×6 poi 429×2: quando la voce
+//     manca, la chiave (connessione o X-Real-IP) è una per indirizzo e il
+//     tetto tiene.
+// Da qui l'ordine (2026-12-21):
+//   1. l'indirizzo della connessione (remoteAddr di Deno.serve), se pubblico.
+//      Un proxy pubblico CONDIVISO lì davanti aggiungerebbe il client a
+//      X-Forwarded-For (lo fanno tutti i bilanciatori): la prima serie dice
+//      che non c'è. Loopback e reti private (un hop nostro) si saltano;
+//   2. X-Real-IP, se pubblico: lo scrive il bordo, quando c'è;
+//   3. la voce PUBBLICA più a destra di X-Forwarded-For (hop privati saltati):
+//      vale solo dove 1 e 2 non dicono niente, ed è falsificabile come prima,
+//      non peggio;
+//   4. "unknown".
+// La documentazione del nuovo Deno Deploy non dice che cosa c'è in remoteAddr
+// né che cosa fa di X-Real-IP (letta il 21/12/2026): dopo ogni pubblicazione
+// il controllo è quello di da_fare_tu («coda 340»): ogni POST a /report
+// risponde con X-Chiave-Da = la SORGENTE della chiave, mai il valore.
+// Il rischio da guardare è «connessione» con la chiave UNA per tutti: lo si
+// vede con un POST da un'altra rete subito dopo la serie, che deve dare 400.
 // Gli IPv6 contano per /64 (una casa, un ufficio: gli ultimi 64 bit si
 // cambiano gratis) e un IPv4 dentro un IPv6 (::ffff:a.b.c.d) è l'IPv4.
-function clientIp(req: Request): string {
+type SorgenteChiave = "connessione" | "x-real-ip" | "x-forwarded-for" | "nessuna";
+
+function chiaveCliente(req: Request): { k: string; da: SorgenteChiave } {
+  const conn = _connessione.get(req);
+  const daConn = conn ? chiaveIndirizzo(conn) : null;
+  if (daConn) return { k: daConn, da: "connessione" };
+  const daReale = chiaveIndirizzo(req.headers.get("x-real-ip") ?? "");
+  if (daReale) return { k: daReale, da: "x-real-ip" };
   const voci = (req.headers.get("x-forwarded-for") ?? "").split(",");
   for (let i = voci.length - 1; i >= 0; i--) {
     const k = chiaveIndirizzo(voci[i]);
-    if (k) return k;
+    if (k) return { k, da: "x-forwarded-for" };
   }
-  const conn = _connessione.get(req);
-  return (conn && chiaveIndirizzo(conn)) || chiaveIndirizzo(req.headers.get("x-real-ip") ?? "") || "unknown";
+  return { k: "unknown", da: "nessuna" };
+}
+
+function clientIp(req: Request): string {
+  return chiaveCliente(req).k;
 }
 
 /// La chiave di un indirizzo PUBBLICO; null per ciò che non è un indirizzo,
