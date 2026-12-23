@@ -5000,7 +5000,7 @@ async function handleReportPost(req: Request): Promise<Response> {
   if (!SUPABASE_URL || !SUPABASE_SERVICE_ROLE_KEY) {
     return htmlSegnala(500, paginaSegnalaMessaggio(ui, t.errServer[0], t.errServer[1], hash));
   }
-  const id = await fileTakedownNotice(hash, v);
+  const id = await fileTakedownNotice(hash, v, ui);
   // I due tetti del database (migrazione «le segnalazioni dal sito e i client
   // OAuth hanno un tetto»): chi segnala legge dove scrivere, non un guasto.
   if (id === "tetto_contenuto") {
@@ -5033,6 +5033,7 @@ async function handleReportPost(req: Request): Promise<Response> {
 async function fileTakedownNotice(
   hash: string,
   v: ValoriSegnala,
+  ui: "it" | "en",
 ): Promise<number | "tetto_contenuto" | "tetto_giorno" | null> {
   try {
     const resp = await fetch(`${SUPABASE_URL}/rest/v1/rpc/file_takedown_notice`, {
@@ -5042,6 +5043,9 @@ async function fileTakedownNotice(
         Authorization: `Bearer ${SUPABASE_SERVICE_ROLE_KEY}`,
         "Content-Type": "application/json",
         Accept: "application/json",
+        // La lingua in cui scrivere a chi segnala (migrazione 402). Qui e non
+        // fra i parametri: un database senza la 402 la ignora e basta.
+        "x-lingua": ui,
       },
       body: JSON.stringify({
         p_hash: hash,
