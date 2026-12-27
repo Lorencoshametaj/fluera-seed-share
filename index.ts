@@ -701,9 +701,9 @@ const serviNelNome = async (req: Request, info?: { remoteAddr?: Deno.Addr }): Pr
   //
   // ONESTÀ SULLO STATO REALE: mandare allo store mentre l'app è in internal
   // testing porta a un 404 di Play — peggio della homepage, perché sembra che
-  // l'app non esista. Finché `ANDROID_STORE_LIVE` non è "true" si atterra su
-  // /beta, che è la verità corrente: «puoi chiedere l'accesso». Alla apertura
-  // dello store si cambia UNA variabile d'ambiente, non il codice.
+  // l'app non esista. Finché `ANDROID_STORE_LIVE` non è "true" si atterra sulla
+  // sezione «scarica» del sito, nella lingua del telefono (coda 482). Alla
+  // apertura dello store si cambia UNA variabile d'ambiente, non il codice.
   //
   // Nessun referrer: non c'è nulla da attribuire, e inventare un'attribuzione
   // falsa sarebbe peggio di non averne.
@@ -714,7 +714,7 @@ const serviNelNome = async (req: Request, info?: { remoteAddr?: Deno.Addr }): Pr
       ? `https://play.google.com/store/apps/details?id=${BUNDLE_ID}`
       : platform === "ios" && APPLE_APP_ID
       ? `https://apps.apple.com/app/id${APPLE_APP_ID}`
-      : `${SITE}/#download`;
+      : TESTI[uiRichiesta(req, reqUrl)].beta;
     return new Response(null, {
       status: 302,
       headers: { Location: target, "Cache-Control": "no-store" },
@@ -728,9 +728,10 @@ const serviNelNome = async (req: Request, info?: { remoteAddr?: Deno.Addr }): Pr
   // Referrer API (`code=<code>`, optionally `&seed=<id>` so the installer lands
   // into the watched template — the app parses both this format and the
   // `s=…&ref=…` one the /s page emits). iOS has no referrer: with APPLE_APP_ID
-  // set we send the store (code rides only the QR-direct path), else the
-  // marketing site. Desktop → the site with `?i={code}` for a "open on your
-  // phone" re-encode. The click is logged fire-and-forget into referral_clicks
+  // set we send the store (code rides only the QR-direct path). Everyone else
+  // (a computer, a phone while its store is closed) → the site in the visitor's
+  // language with `?i={code}`: its home puts the code on the Google Play link
+  // (coda 482; before, a phone lost the code there). The click is logged fire-and-forget into referral_clicks
   // (migration 131, service-role-only writes) — the mouth of the k-funnel.
   const rim = path.match(/\/i\/([A-Za-z0-9]{4,16})\/?$/);
   if (rim) {
@@ -740,11 +741,10 @@ const serviNelNome = async (req: Request, info?: { remoteAddr?: Deno.Addr }): Pr
     logReferralClick(req, code, platform);
     // ⚠️ Stesso gate di `/get`: mandare allo store mentre l'app è in internal
     // testing produce un 404 di Play, cioè un QR che dichiara «questa app non
-    // esiste». Finché `ANDROID_STORE_LIVE` non è "true" si atterra su /beta.
-    // L'attribuzione NON si perde: il click è già stato scritto in
-    // `referral_clicks` con il code (riga sopra), quindi la bocca del funnel
-    // resta misurata anche quando l'installazione è impossibile — sapremo chi
-    // ha portato scansioni durante la beta chiusa.
+    // esiste». Finché `ANDROID_STORE_LIVE` non è "true" si atterra sulla
+    // sezione «scarica» del sito. Il codice va con lui (coda 482): il click è
+    // già in `referral_clicks` (riga sopra), ma senza il codice nell'indirizzo
+    // chi poi installava da lì non risultava invitato da nessuno.
     const androidLive = (Deno.env.get("ANDROID_STORE_LIVE") ?? "") === "true";
     let target: string;
     if (platform === "android" && androidLive) {
@@ -753,10 +753,13 @@ const serviNelNome = async (req: Request, info?: { remoteAddr?: Deno.Addr }): Pr
     } else if (platform === "ios" && APPLE_APP_ID) {
       // No reliable iOS referrer; the fragment is a best-effort marker only.
       target = `https://apps.apple.com/app/id${APPLE_APP_ID}#i=${code}`;
-    } else if (platform === "other") {
-      target = `${SITE}/?i=${encodeURIComponent(code)}`;
     } else {
-      target = `${SITE}/#download`;
+      // A phone goes straight to «download», a computer to the top of the home.
+      const u = TESTI[uiRichiesta(req, reqUrl)];
+      const home = new URL(platform === "other" ? u.sito : u.beta);
+      home.searchParams.set("i", code);
+      if (seed) home.searchParams.set("seed", seed);
+      target = home.href;
     }
     // 302 (not 301): the target is per-UA and must never be cached.
     return new Response(null, {
@@ -2426,13 +2429,15 @@ function paginaWeb(p: {
   jsonLd?: unknown;
   corpo: string;
   suIndice?: boolean;
+  /// Nessun pack da mostrare: la testata non offre un catalogo vuoto.
+  vuoto?: boolean;
   /// Gli elenchi della lingua: l'indice va su Google solo con uno indicizzabile
   /// (la regola di paginaIndice), e allora il link «Catalogo» si segue.
   hubs: HubWeb[];
 }): Response {
   const u = testiDi(p.lingua);
   const catalogoNf = !p.hubs.some((x) => x.web_indicizzabile === true);
-  const dentro = `${testata(u, urlElenco(p.lingua), p.suIndice, catalogoNf)}
+  const dentro = `${testata(u, p.vuoto ? undefined : { href: urlElenco(p.lingua), suIndice: p.suIndice, nofollow: catalogoNf })}
   <main class="in cat">
     ${p.corpo}
   </main>
@@ -2549,6 +2554,7 @@ async function paginaIndice(lingua: string, pagina: number, ordine: Ordine): Pro
       self,
       siIndicizza: false,
       suIndice: true,
+      vuoto: true,
       corpo: statoVuoto("eco", u.vuoto[0], u.vuoto[1], { testo: u.scopri, href: u.sito }, 1),
     });
   }
@@ -4152,7 +4158,7 @@ function renderPage(
         </div>`;
   const briciole = vicini.briciole.map((b) => `<a href="${esc(b.url)}"${relElenco(b)}>${esc(b.nome)}</a>`).join(`<span class="sep" aria-hidden="true">›</span>`);
 
-  const dentro = `${testata(u, vicini.catalogo, false, vicini.catalogoNofollow)}
+  const dentro = `${testata(u, siVede ? { href: vicini.catalogo, nofollow: vicini.catalogoNofollow } : undefined)}
   <main class="in">
     ${briciole ? `<nav class="briciole" aria-label="${u.percorso}">${briciole}</nav>` : ""}
     <div class="pack">
@@ -4557,14 +4563,19 @@ function testaWeb(css: string): string {
 
 /// La testata: il marchio come su fluera.dev («Flu» Sora, «era» Playfair) e,
 /// al posto della AppBar «Catalogo» dell'app, il link all'indice e la beta.
-/// [catalogoNofollow]: l'indice non va su Google (nessun elenco indicizzabile),
+/// [catalogo].nofollow: l'indice non va su Google (nessun elenco indicizzabile),
 /// quindi il link «Catalogo» non va seguito — lo sa chi ha letto gli elenchi.
 /// Marchio e beta portano a fluera.dev nella lingua della pagina (I18N-03):
 /// prima portavano tutti alle pagine inglesi, e /beta costava anche un 301.
-function testata(u: Testi, indice = urlElenco("it"), suIndice = false, catalogoNofollow = false): string {
-  return `<header class="testata"><div class="in"><a class="marchio" href="${u.sito}" aria-label="${NOME_APP}"><b aria-hidden="true">${NOME_PRIMA}</b><i aria-hidden="true">${NOME_SECONDA}</i></a><nav class="testata-nav" aria-label="${u.sezioni}"><a class="sez" href="${
-    esc(indice)
-  }"${suIndice ? ` aria-current="page"` : ""}${relElenco({ nofollow: catalogoNofollow })}>${u.catalogo}</a><a class="btn-beta" href="${u.beta}">${u.entraBeta}</a></nav></div></header>`;
+/// Senza [catalogo] niente «Catalogo» (coda 482): lo passa solo chi ha appena
+/// letto dal database che dentro c'è qualcosa — un pack visibile o un elenco
+/// pieno. Un invito, una scheda privata o un errore non lo sanno, e finché il
+/// catalogo è vuoto mandavano a una pagina senza niente.
+function testata(u: Testi, catalogo?: { href: string; suIndice?: boolean; nofollow: boolean }): string {
+  const sezione = catalogo
+    ? `<a class="sez" href="${esc(catalogo.href)}"${catalogo.suIndice ? ` aria-current="page"` : ""}${relElenco(catalogo)}>${u.catalogo}</a>`
+    : "";
+  return `<header class="testata"><div class="in"><a class="marchio" href="${u.sito}" aria-label="${NOME_APP}"><b aria-hidden="true">${NOME_PRIMA}</b><i aria-hidden="true">${NOME_SECONDA}</i></a><nav class="testata-nav" aria-label="${u.sezioni}">${sezione}<a class="btn-beta" href="${u.beta}">${u.entraBeta}</a></nav></div></header>`;
 }
 
 /// Il piede di ogni pagina del catalogo, delle pagine di stato e del pack
@@ -4598,7 +4609,7 @@ function paginaStato(
 ): string {
   const dentro = `${testata(u)}
   <main class="in"><div class="stato">${
-    statoVuoto(o.icona ?? "eco", headline, body, o.azione ?? { testo: u.tuttiTemplate, href: urlElenco("it") }, 1)
+    statoVuoto(o.icona ?? "eco", headline, body, o.azione ?? { testo: u.vaiAFluera, href: u.sito }, 1)
   }</div></main>
   ${piede(u)}`;
   return `<!doctype html>
@@ -4620,7 +4631,7 @@ function paginaStato(
 /// grafica del catalogo — invece della pagina nera e viola di prima. Nella
 /// lingua del browser, come le pagine di consegna (uiRichiesta).
 function statusPage(u: Testi, headline: string, body: string): string {
-  return paginaStato(u, headline, body, { icona: "eco", azione: { testo: u.vaiAFluera, href: u.sito } });
+  return paginaStato(u, headline, body);
 }
 
 // ── Public report channel (DSA Art.16 / DMCA) ────────────────────────────────
@@ -5125,7 +5136,7 @@ function paginaSegnala(ui: Ui, titolo: string, dentro: string): string {
 function paginaSegnalaMessaggio(ui: Ui, titolo: string, testo: string, hash = ""): string {
   const indietro = hash
     ? `<a class="btn ghost" href="?hash=${esc(hash)}${esc(qLingua(ui))}">${SEGNALA_TESTI[ui].tornaModulo}</a>`
-    : `<a class="btn ghost" href="${esc(urlElenco("it"))}">${TESTI[ui].tuttiTemplate}</a>`;
+    : `<a class="btn ghost" href="${TESTI[ui].sito}">${TESTI[ui].vaiAFluera}</a>`;
   return paginaSegnala(ui, titolo, `<h1>${esc(titolo)}</h1><p class="lead">${esc(testo)}</p><div class="azioni">${indietro}</div>`);
 }
 
@@ -5139,7 +5150,7 @@ function reportSenzaContenuto(ui: Ui): string {
     `<h1>${esc(t.titolo)}</h1>
     <p class="lead">${esc(t.senzaContenuto)}</p>
     <p class="nota">${esc(t.scrivi)} <a href="mailto:${MAIL_LORENCO}">${MAIL_LORENCO}</a>${esc(t.scriviDopo)}</p>
-    <div class="azioni"><a class="btn ghost" href="${esc(urlElenco("it"))}">${TESTI[ui].tuttiTemplate}</a></div>`,
+    <div class="azioni"><a class="btn ghost" href="${TESTI[ui].sito}">${TESTI[ui].vaiAFluera}</a></div>`,
   );
 }
 

@@ -206,7 +206,8 @@ di aggiornarsi in silenzio.
 
    🔓 **`ANDROID_STORE_LIVE`** — `"true"` SOLO quando l'app è pubblicamente
    installabile su Play (open testing o produzione). Finché è assente/false,
-   `/get` e `/i/{code}` mandano a `fluera.dev/beta` invece che allo store:
+   `/get` e `/i/{code}` mandano alla home di `stilera.app` (nella lingua di chi
+   tocca, `/i/` col codice in `?i=`) invece che allo store:
    mandare allo store durante l'internal testing produce un 404 di Play, cioè
    un QR che dichiara «questa app non esiste» — peggio della homepage. Questa
    è **l'unica variabile da cambiare** il giorno dell'apertura: ogni QR già
